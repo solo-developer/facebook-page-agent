@@ -10,8 +10,13 @@ public sealed class Worker(
     PostGenerator postGenerator,
     ImageGenerator imageGenerator,
     FacebookPublisher facebookPublisher,
-    PostStateStore stateStore) : BackgroundService
+    PostStateStore stateStore,
+    TelegramNotifier notifier) : BackgroundService
 {
+    private const int MaxImageAttempts = 4;
+    private const int AttemptsBeforeAlert = 3;
+    private const int MaxRetryDelayMinutes = 60;
+
     private AgentOptions Settings => options.CurrentValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -20,21 +25,33 @@ public sealed class Worker(
 
         logger.LogInformation(
             "Facebook Page agent is running. Drafts at {DraftTime}, posts at {PostTime} ({TimeZone}). " +
-            "Approval required: {RequireApproval}.",
+            "Approval required: {RequireApproval}. Telegram alerts: {Alerts}.",
             schedule.DraftTime,
             schedule.PostTime,
             schedule.TimeZone.Id,
-            Settings.RequireApproval);
+            Settings.RequireApproval,
+            notifier.IsConfigured ? "on" : "off");
 
+        string? lastProblem = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 await RunOnceAsync(stoppingToken);
+                lastProblem = null;
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogError(exception, "The agent could not complete this check. Trying again shortly.");
+
+                // This repeats every 30 seconds until it is fixed, so report each problem once.
+                if (exception.Message != lastProblem)
+                {
+                    lastProblem = exception.Message;
+                    await notifier.AlertAsync(
+                        $"The agent is stuck and keeps retrying: {exception.Message}",
+                        stoppingToken);
+                }
             }
 
             await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
@@ -92,9 +109,14 @@ public sealed class Worker(
             state = await stateStore.ReadAsync(cancellationToken);
         }
 
+        if (time < schedule.PostTime)
+        {
+            return;
+        }
+
         if (!Settings.RequireApproval && state.Current!.Status == DraftStatus.PendingReview)
         {
-            // Review was turned off while this draft was waiting for it.
+            // Without required approval, review is optional and ends at the posting time.
             await stateStore.UpdateAsync(current =>
             {
                 if (current.Current?.Status != DraftStatus.PendingReview)
@@ -108,7 +130,7 @@ public sealed class Worker(
             state = await stateStore.ReadAsync(cancellationToken);
         }
 
-        if (time >= schedule.PostTime && IsDue(state.Current!, DraftStatus.Approved))
+        if (IsDue(state.Current!, DraftStatus.Approved))
         {
             await PublishAsync(today, cancellationToken);
         }
@@ -120,6 +142,7 @@ public sealed class Worker(
 
     private async Task<AgentState> StartDayAsync(DateOnly today, CancellationToken cancellationToken)
     {
+        PostDraft? dropped = null;
         await stateStore.UpdateAsync(state =>
         {
             if (state.Current is
@@ -128,10 +151,7 @@ public sealed class Worker(
                         DraftStatus.PendingReview or DraftStatus.Approved
                 } unfinished)
             {
-                logger.LogWarning(
-                    "The post for {Date} was never published (status: {Status}) and has been dropped.",
-                    unfinished.Date,
-                    unfinished.Status);
+                dropped = unfinished;
             }
 
             state.Current = new PostDraft
@@ -142,6 +162,18 @@ public sealed class Worker(
             };
             return true;
         }, cancellationToken);
+
+        if (dropped is not null)
+        {
+            logger.LogWarning(
+                "The post for {Date} was never published (status: {Status}) and has been dropped.",
+                dropped.Date,
+                dropped.Status);
+            await notifier.AlertAsync(
+                $"The post for {dropped.Date:yyyy-MM-dd} was never published (status: {dropped.Status}) " +
+                $"and has been dropped.{(dropped.LastError is null ? "" : $"\n\nLast error: {dropped.LastError}")}",
+                cancellationToken);
+        }
 
         return await stateStore.ReadAsync(cancellationToken);
     }
@@ -182,7 +214,7 @@ public sealed class Worker(
         {
             current.Text = post.Text;
             current.Topic = post.Topic;
-            current.Status = needsImage ? DraftStatus.Illustrating : ReadyStatus;
+            current.Status = needsImage ? DraftStatus.Illustrating : DraftStatus.PendingReview;
             current.Attempts = 0;
             current.NextAttemptUtc = null;
             current.LastError = null;
@@ -203,7 +235,7 @@ public sealed class Worker(
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            if (draft.Attempts + 1 < Settings.MaxAttempts)
+            if (draft.Attempts + 1 < Math.Min(MaxImageAttempts, Settings.MaxAttempts))
             {
                 await RecordFailureAsync(
                     DraftStatus.Illustrating,
@@ -215,22 +247,22 @@ public sealed class Worker(
 
             // The text is good, so a missing image is no reason to lose the day's post.
             logger.LogWarning(exception, "The image could not be created. Continuing with a text-only post.");
+            await notifier.AlertAsync(
+                $"The image could not be created, so today's post will be text only.\n\nError: {exception.Message}",
+                cancellationToken);
         }
 
         await UpdateDraftAsync(current =>
         {
             current.MediaPath = imagePath;
             current.MediaIsGenerated = imagePath is not null;
-            current.Status = ReadyStatus;
+            current.Status = DraftStatus.PendingReview;
             current.Attempts = 0;
             current.NextAttemptUtc = null;
             current.LastError = imagePath is null ? current.LastError : null;
         }, cancellationToken);
         LogReady(draft);
     }
-
-    private DraftStatus ReadyStatus =>
-        Settings.RequireApproval ? DraftStatus.PendingReview : DraftStatus.Approved;
 
     private void LogReady(PostDraft draft)
     {
@@ -239,6 +271,14 @@ public sealed class Worker(
             logger.LogInformation(
                 "The draft for {Date} is waiting for approval. Run FbPageAgent.exe --review.",
                 draft.Date);
+        }
+        else
+        {
+            logger.LogInformation(
+                "The draft for {Date} is ready. It is published at {PostTime} unless you change it with " +
+                "FbPageAgent.exe --review.",
+                draft.Date,
+                schedule.PostTime);
         }
     }
 
@@ -287,9 +327,14 @@ public sealed class Worker(
             return true;
         }, CancellationToken.None);
 
-        logger.LogInformation(
-            "Published today's Facebook Page post ({Media}).",
-            draft.MediaPath is null ? "text only" : Path.GetFileName(draft.MediaPath));
+        var media = draft.MediaPath is null ? "text only" : Path.GetFileName(draft.MediaPath);
+        logger.LogInformation("Published today's Facebook Page post ({Media}).", media);
+        if (Settings.AlertWhenPublished)
+        {
+            await notifier.AlertAsync(
+                $"Published today's Facebook post ({media}):\n\n{draft.Text}",
+                cancellationToken);
+        }
     }
 
     private async Task RecordFailureAsync(
@@ -311,7 +356,9 @@ public sealed class Worker(
                 return;
             }
 
-            delay = TimeSpan.FromMinutes(Settings.RetryDelayMinutes * Math.Pow(2, attempts - 1));
+            delay = TimeSpan.FromMinutes(Math.Min(
+                Settings.RetryDelayMinutes * Math.Pow(2, attempts - 1),
+                Math.Max(Settings.RetryDelayMinutes, MaxRetryDelayMinutes)));
             draft.Status = retryStatus;
             draft.NextAttemptUtc = schedule.UtcNow + delay;
         }, cancellationToken);
@@ -324,6 +371,10 @@ public sealed class Worker(
                 "cause, run FbPageAgent.exe --review to try again.",
                 step,
                 attempts);
+            await notifier.AlertAsync(
+                $"{step} failed {attempts} times, so there is no post today. After fixing the cause, run " +
+                $"FbPageAgent.exe --review to try again.\n\nError: {exception.Message}",
+                cancellationToken);
         }
         else
         {
@@ -334,6 +385,15 @@ public sealed class Worker(
                 attempts,
                 Settings.MaxAttempts,
                 delay.TotalMinutes);
+
+            // Retries go on for hours, so report a lasting problem early. Images have their own alert.
+            if (attempts == AttemptsBeforeAlert && retryStatus != DraftStatus.Illustrating)
+            {
+                await notifier.AlertAsync(
+                    $"{step} has failed {attempts} times. The agent keeps trying; the next attempt is in " +
+                    $"{delay.TotalMinutes:0} minutes.\n\nError: {exception.Message}",
+                    cancellationToken);
+            }
         }
     }
 
@@ -369,6 +429,10 @@ public sealed class Worker(
             "The post may or may not be on the Page: {Reason} It will not be retried automatically, " +
             "to avoid a duplicate. Check the Page, then run FbPageAgent.exe --review if it is missing.",
             reason);
+        await notifier.AlertAsync(
+            "Today's post may or may not be on the Page, so it will not be retried automatically. Check the " +
+            $"Page, then run FbPageAgent.exe --review if it is missing.\n\nReason: {reason}",
+            cancellationToken);
     }
 
     private static void Remember(AgentState state)

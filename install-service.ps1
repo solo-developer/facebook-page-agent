@@ -34,6 +34,14 @@ try {
         "$($key.Replace(':', '__'))=$($value.Trim())"
     }
 
+    # Telegram alerts are optional, but need both values.
+    $telegram = @(foreach ($key in 'Telegram:BotToken', 'Telegram:ChatId') {
+        $value = $secrets.$key
+        if ($value) { "$($key.Replace(':', '__'))=$($value.Trim())" }
+    })
+    if ($telegram.Count -eq 1) { throw 'Set both Telegram:BotToken and Telegram:ChatId in User Secrets, or neither.' }
+    $environment = @($environment) + $telegram
+
     if (Get-Service $name -ErrorAction SilentlyContinue) {
         Stop-Service $name
         Invoke-Native 'sc.exe' @('config', $name, 'binPath=', $exe, 'start=', 'delayed-auto', 'obj=', $account)
@@ -47,7 +55,8 @@ try {
     Invoke-Native 'sc.exe' @('description', $name, 'Writes and publishes one Facebook Page post each day.')
     Invoke-Native 'sc.exe' @('failure', $name, 'reset=', '86400', 'actions=', 'restart/60000/restart/300000/restart/900000')
     Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$name" -Name Environment -Type MultiString -Value $environment
-    Write-Step 'Saved the three keys for the service.'
+    Write-Step 'Saved the keys for the service.'
+    Write-Step "Telegram alerts: $(if ($telegram) { 'on' } else { 'off' })"
 
     # The service runs under its own limited account, which may only write to the data folder.
     $data = Join-Path $InstallDir 'data'

@@ -21,6 +21,32 @@ A .NET 10 worker that writes one practical technology post each day and publishe
    The post is written to match the selected file. Images are sent to the AI provider so it can see them. Videos are not, so describe each one in a text file named after it, for example `demo.mp4.txt`. Descriptions also work for images.
 
 6. Set `Agent:CloudflareAccountId` for image generation, or set `Agent:GenerateImages` to `false` to turn it off.
+7. Optionally set up [Telegram alerts](#telegram-alerts).
+
+### Telegram alerts
+
+The agent can message you when a post is published and when something goes wrong, for example when a key stops working. To set it up:
+
+1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot`, and follow the steps to get a bot token.
+2. Open your new bot and send it any message. A bot cannot write to you first.
+3. Get your chat ID:
+
+   ```powershell
+   $token = Read-Host "Bot token"
+   (Invoke-RestMethod "https://api.telegram.org/bot$token/getUpdates").result.message.chat.id
+   ```
+
+4. Save both values and send a test alert:
+
+   ```powershell
+   dotnet user-secrets set "Telegram:BotToken" $token --project FbPageAgent | Out-Null
+   dotnet user-secrets set "Telegram:ChatId" (Read-Host "Chat ID") --project FbPageAgent | Out-Null
+   dotnet run --project FbPageAgent -- --test-alert
+   ```
+
+5. If the service is already installed, [update it](#install-the-windows-service) so that it gets the new values.
+
+Set `Agent:AlertWhenPublished` to `false` to hear only about problems. The agent cannot send alerts while the computer is off or the service is stopped, so a day without any message can also mean a problem.
 
 ### AI providers
 
@@ -54,9 +80,10 @@ Edit and save a file, and the change applies to the next draft. There is no need
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `RequireApproval` | `false` | `false` publishes posts without review. `true` publishes only drafts approved with `--review`. |
-| `DraftLeadMinutes` | `120` | How long before `DailyPostTime` the draft is written, so there is time to review it. Never earlier than midnight. |
-| `MaxAttempts` | `4` | Attempts allowed for writing the draft, and again for publishing it. |
-| `RetryDelayMinutes` | `5` | Delay before the first retry. It doubles after each further failure. |
+| `DraftLeadMinutes` | `120` | How long before `DailyPostTime` the draft is written, so there is time for retries and review. Never earlier than midnight. |
+| `MaxAttempts` | `10` | Attempts allowed for writing the draft, and again for publishing it. With the default delays, they are spread over about six hours. Images get at most 4. |
+| `RetryDelayMinutes` | `5` | Delay before the first retry. It doubles after each further failure, up to 60 minutes. |
+| `AlertWhenPublished` | `true` | Send a Telegram message for each published post. Problems are always reported. |
 | `HistorySize` | `365` | Number of recent posts that a new draft must differ from. `0` turns this off. |
 | `SendImagesToAi` | `true` | Send the selected image to the AI provider. |
 | `GenerateImages` | `true` | Create an AI image for each post that has no file from the `Media` folder. |
@@ -78,13 +105,13 @@ dotnet run --project FbPageAgent -- --dry-run
 
 ## Review the daily draft
 
-This applies when `Agent:RequireApproval` is `true`. With a posting time of 09:00, the draft is then ready at 07:00 and is published at 09:00 if you have approved it. Run this from the folder that contains the published executable:
+With a posting time of 09:00, the draft is written at 07:00. If `Agent:RequireApproval` is `true`, it is published at 09:00 only if you have approved it. If it is `false`, it is published at 09:00 unless you change or skip it first. To review it, run this from the folder that contains the published executable:
 
 ```powershell
 .\FbPageAgent.exe --review
 ```
 
-You can approve the draft, edit the text in Notepad, ask for a different draft, view or remove the media, ask for a new AI image, or skip the day. A draft approved after the posting time is published within about 30 seconds. A draft that is not approved by midnight is dropped.
+You can approve the draft, edit the text in Notepad, ask for a different draft, view or remove the media, ask for a new AI image, or skip the day. A draft approved after the posting time is published within about 30 seconds. If approval is required, a draft that is not approved by midnight is dropped.
 
 The service must be running, because it does the writing and publishing. If access to the `data` folder is denied, use an elevated PowerShell window.
 
@@ -121,8 +148,8 @@ To remove the service, run `Stop-Service FbPageAgent` and then `sc.exe delete Fb
 ## Safety and behavior
 
 - The agent publishes at most one post per calendar day.
-- Failed attempts are retried automatically. After the last attempt the agent gives up for the day; fix the cause and run `--review` to try again.
-- If an image cannot be created after the last attempt, the post continues as text only.
+- Failed attempts are retried automatically. After the last attempt the agent gives up for the day; fix the cause and run `--review` to try again. `--review` can also start a waiting retry immediately. Retries stop at midnight.
+- If an image cannot be created after four attempts, the post continues as text only.
 - Generated images are kept in `data\images`. You can delete the ones that are no longer waiting to be published.
 - If the connection fails before Facebook confirms a post, the post may already be on the Page. The agent does not retry in that case, to avoid a duplicate. Check the Page, then run `--review` if the post is missing.
 - AI-generated posts can be inaccurate. With `RequireApproval` set to `false`, nobody checks a post before it is public.

@@ -18,6 +18,7 @@ The app does not collect data about the Page's followers or visitors.
 - **Facebook** receives the posts, images, and videos that are published.
 - **Google Gemini** receives writing instructions, topics of earlier posts, and any photo selected for a post, so that it can write the text.
 - **Cloudflare Workers AI** receives a description of the image to create.
+- **Telegram** receives the text of published posts and error messages, if the Page owner turns on alerts.
 
 Data is not sold or used for advertising.
 

@@ -29,9 +29,7 @@ public sealed class PostSchedule(IOptionsMonitor<AgentOptions> options, TimeProv
 
             // Drafts belong to one calendar day, so the lead time never reaches back past midnight.
             var postTime = PostTime;
-            var lead = Settings.RequireApproval
-                ? TimeSpan.FromMinutes(Settings.DraftLeadMinutes)
-                : TimeSpan.Zero;
+            var lead = TimeSpan.FromMinutes(Settings.DraftLeadMinutes);
             return lead >= postTime.ToTimeSpan() ? TimeOnly.MinValue : postTime.Add(-lead);
         }
     }

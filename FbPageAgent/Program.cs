@@ -16,6 +16,9 @@ builder.Services.AddTransient<PostGenerator>();
 builder.Services.AddTransient<ImageGenerator>();
 builder.Services.AddHttpClient<FacebookPublisher>(client =>
     client.Timeout = TimeSpan.FromMinutes(30));
+// The request URL contains the bot token, so the HTTP client must not log it.
+builder.Services.AddHttpClient<TelegramNotifier>(client =>
+    client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<PostSchedule>();
@@ -53,6 +56,24 @@ if (args.Contains("--dry-run", StringComparer.OrdinalIgnoreCase))
         {
             Console.WriteLine($"The image could not be created: {exception.Message}");
         }
+    }
+
+    return;
+}
+
+if (args.Contains("--test-alert", StringComparer.OrdinalIgnoreCase))
+{
+    try
+    {
+        await host.Services.GetRequiredService<TelegramNotifier>().SendAsync(
+            "Test alert from the Facebook Page agent. Alerts are working.",
+            CancellationToken.None);
+        Console.WriteLine("The test alert was sent. Check Telegram.");
+    }
+    catch (Exception exception)
+    {
+        Console.WriteLine($"The test alert could not be sent: {exception.Message}");
+        Environment.ExitCode = 1;
     }
 
     return;

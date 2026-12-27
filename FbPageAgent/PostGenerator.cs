@@ -55,10 +55,10 @@ public sealed class PostGenerator(
         string? mediaPath,
         IReadOnlyCollection<string> avoided,
         CancellationToken cancellationToken) =>
-        await aiClient.CompleteAsync(
+        PlainText.FromMarkdown(await aiClient.CompleteAsync(
             await prompts.ReadAsync(PromptLibrary.WritePost, cancellationToken),
             await BuildUserContentAsync(mediaPath, avoided, cancellationToken),
-            cancellationToken);
+            cancellationToken));
 
     /// <summary>Names the draft's topic and finds the earlier post it repeats, if there is one.</summary>
     private async Task<(string Topic, string? SimilarTo)> CheckAsync(

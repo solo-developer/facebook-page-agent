@@ -22,6 +22,19 @@ public sealed class ReviewCommand(
             }
 
             Print(draft);
+            if (draft.NextAttemptUtc is { } nextAttempt && nextAttempt > schedule.UtcNow)
+            {
+                await OfferEarlyRetryAsync(draft, nextAttempt, cancellationToken);
+                return;
+            }
+
+            if (draft.Status == DraftStatus.PendingReview && !options.Value.RequireApproval)
+            {
+                Console.WriteLine(
+                    $"Approval is not required. This draft is published at {schedule.PostTime:HH\\:mm} " +
+                    "unless you change or skip it.");
+            }
+
             if (draft.Status is DraftStatus.Drafting or DraftStatus.Illustrating)
             {
                 Console.WriteLine("The service is still preparing this draft. Run --review again in a minute.");
@@ -156,6 +169,23 @@ public sealed class ReviewCommand(
 
             default:
                 return false;
+        }
+    }
+
+    private async Task OfferEarlyRetryAsync(
+        PostDraft draft,
+        DateTimeOffset nextAttempt,
+        CancellationToken cancellationToken)
+    {
+        var localTime = TimeZoneInfo.ConvertTime(nextAttempt, schedule.TimeZone);
+        Console.WriteLine($"The last attempt failed. The service tries again at {localTime:HH\\:mm}.");
+        if (Ask("Try now instead? [y/N]: ") == "y")
+        {
+            await ChangeAsync(
+                draft,
+                current => current.NextAttemptUtc = null,
+                "The service will try again within about 30 seconds.",
+                cancellationToken);
         }
     }
 

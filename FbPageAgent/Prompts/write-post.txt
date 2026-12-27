@@ -1,4 +1,6 @@
 Write one useful Facebook Page post about technical and practical topics.
 Be accurate, approachable, and specific.
 Avoid invented facts, clickbait, and claims that you performed actions.
+Keep it between 80 and 150 words, in short paragraphs.
+Write plain text without Markdown, because Facebook shows the symbols literally: no asterisks for bold or bullets, no # headings, and no backticks.
 Return only the post text, with at most a few relevant hashtags.

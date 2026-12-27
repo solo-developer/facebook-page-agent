@@ -19,14 +19,17 @@ public sealed class AgentOptions
     /// <summary>When true, a draft is published only after it is approved with --review.</summary>
     public bool RequireApproval { get; set; } = true;
 
-    /// <summary>How long before DailyPostTime the draft is written when approval is required.</summary>
+    /// <summary>How long before DailyPostTime the draft is written, leaving time for retries and review.</summary>
     public int DraftLeadMinutes { get; set; } = 120;
 
     /// <summary>Attempts allowed for each of the two steps: writing the draft and publishing it.</summary>
-    public int MaxAttempts { get; set; } = 4;
+    public int MaxAttempts { get; set; } = 10;
 
-    /// <summary>Delay before the first retry. It doubles after every further failure.</summary>
+    /// <summary>Delay before the first retry. It doubles after every further failure, up to an hour.</summary>
     public int RetryDelayMinutes { get; set; } = 5;
+
+    /// <summary>Send a Telegram message for every published post, not only when something goes wrong.</summary>
+    public bool AlertWhenPublished { get; set; } = true;
 
     /// <summary>How many of the latest posts a new draft must differ from. All posts stay on record.</summary>
     public int HistorySize { get; set; } = 365;
