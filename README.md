@@ -6,15 +6,15 @@ A .NET 10 worker that writes one practical technology post each day and publishe
 
 1. Create a Meta app and obtain a **Page access token** with the permissions required to publish to your Page, including `pages_manage_posts`. Keep the token private.
 2. Set `Agent:FacebookPageId` in `FbPageAgent\appsettings.json` before publishing, or in `appsettings.json` beside the published executable.
-3. Set the secrets in an elevated PowerShell window. Machine-level environment variables are read by the service at startup:
+3. Save the three keys in User Secrets, which are stored outside the repository. Each command asks for the value:
 
    ```powershell
-   [Environment]::SetEnvironmentVariable("Facebook__PageAccessToken", "YOUR_PAGE_ACCESS_TOKEN", "Machine")
-   [Environment]::SetEnvironmentVariable("Ai__TextApiKey", "YOUR_GEMINI_API_KEY", "Machine")
-   [Environment]::SetEnvironmentVariable("Ai__ImageApiKey", "YOUR_CLOUDFLARE_API_TOKEN", "Machine")
+   dotnet user-secrets set "Facebook:PageAccessToken" (Read-Host "Page token") --project FbPageAgent | Out-Null
+   dotnet user-secrets set "Ai:TextApiKey" (Read-Host "Gemini key") --project FbPageAgent | Out-Null
+   dotnet user-secrets set "Ai:ImageApiKey" (Read-Host "Cloudflare token") --project FbPageAgent | Out-Null
    ```
 
-   Restrict access to the computer and service account; do not put tokens in `appsettings.json` or commit them.
+   They are used by `dotnet run` and Visual Studio, and the installer copies them to the service. Do not put keys in `appsettings.json` or commit them.
 4. Adjust `Agent:DailyPostTime` (24-hour `HH:mm`), `Agent:TimeZoneId` (empty means the computer's local time zone), and `Agent:MediaProbability` in `FbPageAgent\appsettings.json`. The other settings are listed under [Settings](#settings). Changes to the `appsettings.json` beside the running executable apply within about 30 seconds, without a restart or republish. Only `DataDirectory` needs a restart.
 5. Optionally add `.jpg`, `.jpeg`, `.png`, `.mp4`, or `.mov` files to a `Media` folder beside the published executable (create the folder if needed). Alternatively, set `Agent:MediaDirectory` to an absolute path. When media is selected, the service rotates through the files in name order.
 
@@ -33,7 +33,7 @@ The defaults have free tiers:
 
 On the free tier, Google may use the content you send to improve its products. That includes your instructions, post history, and any photos from the `Media` folder. Set `Agent:SendImagesToAi` to `false` to keep photos private until they are published.
 
-Text works with any provider that offers an OpenAI-compatible chat completions endpoint: set `Agent:TextEndpoint`, `Agent:TextModel`, `Agent:FallbackTextModel`, and the `Ai__TextApiKey` variable. To create images with OpenAI, set `Agent:ImageProvider` to `OpenAi`, `Agent:ImageModel` to an OpenAI image model such as `gpt-image-2.6-flare`, and `Ai__ImageApiKey` to an OpenAI key.
+Text works with any provider that offers an OpenAI-compatible chat completions endpoint: set `Agent:TextEndpoint`, `Agent:TextModel`, `Agent:FallbackTextModel`, and the `Ai:TextApiKey` secret. To create images with OpenAI, set `Agent:ImageProvider` to `OpenAi`, `Agent:ImageModel` to an OpenAI image model such as `gpt-image-2.6-flare`, and the `Ai:ImageApiKey` secret to an OpenAI key.
 
 ### AI instructions
 
@@ -66,13 +66,12 @@ Edit and save a file, and the change applies to the next draft. There is no need
 | `ImageModel` | `@cf/black-forest-labs/flux-1-schnell` | Model that creates the images. |
 | `ImageSize`, `ImageQuality` | `1536x1024`, `medium` | Used by OpenAI only. |
 
-## Test and publish
+## Test
 
 From the repository root:
 
 ```powershell
 dotnet run --project FbPageAgent -- --dry-run
-dotnet publish FbPageAgent -c Release -r win-x64 --self-contained true
 ```
 
 `--dry-run` asks the AI provider for a draft and prints it; it does **not** publish to Facebook or save the draft. If the draft needs a generated image, one is created and saved in `data\images`.
@@ -105,16 +104,19 @@ Each new draft is compared with the recorded topics in a second AI request. A dr
 
 ## Install the Windows service
 
-Run the following in an elevated PowerShell window after publishing:
+The service needs the .NET 10 runtime. Choose a permanent folder without spaces in its path, outside the repository. In an elevated PowerShell window, from the repository root:
 
 ```powershell
-$exe = (Resolve-Path ".\FbPageAgent\bin\Release\net10.0\win-x64\publish\FbPageAgent.exe").Path
-New-Service -Name "FbPageAgent" -DisplayName "Facebook Page Agent" `
-  -BinaryPathName "`"$exe`"" -StartupType Automatic
-Start-Service -Name "FbPageAgent"
+$dir = "D:\FbPageAgentService"
+dotnet publish FbPageAgent -c Release -o $dir
+powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -InstallDir $dir
 ```
 
-To stop or remove it, run `Stop-Service FbPageAgent` and then `sc.exe delete FbPageAgent` from an elevated shell. Service logs are available in Windows Event Viewer under **Windows Logs > Application**. Ensure the service account can read the media folder and write the app's `data` folder.
+The script creates the service, gives it the keys from User Secrets, and starts it. The service starts automatically with Windows and runs under its own limited account, which can write only to the `data` folder.
+
+To update the service or change a key, run `Stop-Service FbPageAgent` and then the same commands. Publishing can replace the installed `appsettings.json` and `Prompts` files when the project's copies are newer, so make lasting changes in the project too. The `data` folder is kept.
+
+To remove the service, run `Stop-Service FbPageAgent` and then `sc.exe delete FbPageAgent`. Logs are in Windows Event Viewer under **Windows Logs > Application**, with the source `FbPageAgent`.
 
 ## Safety and behavior
 

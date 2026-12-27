@@ -15,5 +15,7 @@
 
   <ItemGroup>
     <None Update="Prompts\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Holds local secrets, so it must never leave the development folder. -->
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
   </ItemGroup>
 </Project>
