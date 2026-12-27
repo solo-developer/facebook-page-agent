@@ -1,5 +1,11 @@
 namespace FbPageAgent;
 
+public enum ImageProvider
+{
+    Cloudflare,
+    OpenAi
+}
+
 public sealed class AgentOptions
 {
     public const string SectionName = "Agent";
@@ -31,16 +37,25 @@ public sealed class AgentOptions
     /// <summary>Folder with the editable AI instructions.</summary>
     public string PromptsDirectory { get; set; } = "Prompts";
 
-    public string OpenAiEndpoint { get; set; } =
-        "https://api.openai.com/v1/chat/completions";
-    public string OpenAiModel { get; set; } = "gpt-6-luna";
+    /// <summary>Any chat completions endpoint that uses the OpenAI format. The default is Gemini.</summary>
+    public string TextEndpoint { get; set; } =
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+    public string TextModel { get; set; } = "gemini-helium";
+
+    /// <summary>Used when TextModel is overloaded or out of quota. Empty turns this off.</summary>
+    public string FallbackTextModel { get; set; } = "gemini-3.5-flash-lite";
+
+    /// <summary>How long TextModel may take before the fallback is used.</summary>
+    public int TextTimeoutSeconds { get; set; } = 60;
 
     /// <summary>Create an image for posts that have no file from the media folder.</summary>
     public bool GenerateImages { get; set; } = true;
 
-    public string OpenAiImageEndpoint { get; set; } =
-        "https://api.openai.com/v1/images/generations";
-    public string OpenAiImageModel { get; set; } = "gpt-image-2.6-flare";
+    public ImageProvider ImageProvider { get; set; } = ImageProvider.Cloudflare;
+    public string ImageModel { get; set; } = "@cf/black-forest-labs/flux-1-schnell";
+    public string CloudflareAccountId { get; set; } = "";
+
+    /// <summary>Used by OpenAI only. FLUX on Cloudflare always chooses its own size.</summary>
     public string ImageSize { get; set; } = "1536x1024";
     public string ImageQuality { get; set; } = "medium";
 

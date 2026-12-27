@@ -13,10 +13,10 @@ public sealed class PublishOutcomeUnknownException(string message, Exception? in
 
 public sealed class FacebookPublisher(
     HttpClient httpClient,
-    IOptions<AgentOptions> options,
+    IOptionsMonitor<AgentOptions> options,
     IConfiguration configuration)
 {
-    private readonly AgentOptions _options = options.Value;
+    private AgentOptions Settings => options.CurrentValue;
 
     /// <exception cref="PublishOutcomeUnknownException">The post may have been published.</exception>
     /// <remarks>Any other exception means the post was not published and a retry is safe.</remarks>
@@ -25,7 +25,7 @@ public sealed class FacebookPublisher(
         string? mediaPath,
         CancellationToken cancellationToken)
     {
-        var pageId = _options.FacebookPageId;
+        var pageId = Settings.FacebookPageId;
         var pageToken = configuration["Facebook:PageAccessToken"];
         if (string.IsNullOrWhiteSpace(pageId) || string.IsNullOrWhiteSpace(pageToken))
         {
@@ -35,7 +35,7 @@ public sealed class FacebookPublisher(
         }
 
         if (!Uri.TryCreate(
-                $"https://graph.facebook.com/{_options.FacebookGraphApiVersion}/{Uri.EscapeDataString(pageId)}/",
+                $"https://graph.facebook.com/{Settings.FacebookGraphApiVersion}/{Uri.EscapeDataString(pageId)}/",
                 UriKind.Absolute,
                 out var apiRoot))
         {

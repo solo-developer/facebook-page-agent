@@ -5,3 +5,4 @@
 !**/Media/.gitkeep
 .vs/
 .idea/
+**/appsettings.Development.json

@@ -1,6 +1,6 @@
 # Facebook Page Agent
 
-A .NET 10 worker that writes one practical technology post each day, waits for your approval, and publishes it to a Facebook Page. It runs as a Windows service or as a console app. Posts can include an AI-generated image, or your own images and videos. Media is uploaded directly to Meta, so the files do not need public URLs.
+A .NET 10 worker that writes one practical technology post each day and publishes it to a Facebook Page, either directly or after your approval. It runs as a Windows service or as a console app. Posts can include an AI-generated image, or your own images and videos. Media is uploaded directly to Meta, so the files do not need public URLs.
 
 ## Configure
 
@@ -10,18 +10,30 @@ A .NET 10 worker that writes one practical technology post each day, waits for y
 
    ```powershell
    [Environment]::SetEnvironmentVariable("Facebook__PageAccessToken", "YOUR_PAGE_ACCESS_TOKEN", "Machine")
-   [Environment]::SetEnvironmentVariable("OpenAI__ApiKey", "YOUR_OPENAI_API_KEY", "Machine")
+   [Environment]::SetEnvironmentVariable("Ai__TextApiKey", "YOUR_GEMINI_API_KEY", "Machine")
+   [Environment]::SetEnvironmentVariable("Ai__ImageApiKey", "YOUR_CLOUDFLARE_API_TOKEN", "Machine")
    ```
 
    Restrict access to the computer and service account; do not put tokens in `appsettings.json` or commit them.
-4. Adjust `Agent:DailyPostTime` (24-hour `HH:mm`), `Agent:TimeZoneId` (empty means the computer's local time zone), and `Agent:MediaProbability` in `FbPageAgent\appsettings.json`. The other settings are listed under [Settings](#settings). Restart the service after changing this file.
+4. Adjust `Agent:DailyPostTime` (24-hour `HH:mm`), `Agent:TimeZoneId` (empty means the computer's local time zone), and `Agent:MediaProbability` in `FbPageAgent\appsettings.json`. The other settings are listed under [Settings](#settings). Changes to the `appsettings.json` beside the running executable apply within about 30 seconds, without a restart or republish. Only `DataDirectory` needs a restart.
 5. Optionally add `.jpg`, `.jpeg`, `.png`, `.mp4`, or `.mov` files to a `Media` folder beside the published executable (create the folder if needed). Alternatively, set `Agent:MediaDirectory` to an absolute path. When media is selected, the service rotates through the files in name order.
 
    The post is written to match the selected file. Images are sent to the AI provider so it can see them. Videos are not, so describe each one in a text file named after it, for example `demo.mp4.txt`. Descriptions also work for images.
 
-6. OpenAI may require [organization verification](https://help.openai.com/en/articles/10910291-api-organization-verification) before you can generate images. To turn image generation off, set `Agent:GenerateImages` to `false`.
+6. Set `Agent:CloudflareAccountId` for image generation, or set `Agent:GenerateImages` to `false` to turn it off.
 
-The service uses an OpenAI-compatible chat completions endpoint. Set `Agent:OpenAiEndpoint` and `Agent:OpenAiModel` to use another compatible provider. If its model does not accept images, set `Agent:SendImagesToAi` to `false`.
+### AI providers
+
+The defaults have free tiers:
+
+| Job | Provider | Where to get the key |
+| --- | --- | --- |
+| Text | Google Gemini | [Google AI Studio](https://aistudio.google.com/apikey) |
+| Images | Cloudflare Workers AI | [Workers AI](https://dash.cloudflare.com/?to=/:account/ai/workers-ai) > **Use REST API**, which also shows the account ID |
+
+On the free tier, Google may use the content you send to improve its products. That includes your instructions, post history, and any photos from the `Media` folder. Set `Agent:SendImagesToAi` to `false` to keep photos private until they are published.
+
+Text works with any provider that offers an OpenAI-compatible chat completions endpoint: set `Agent:TextEndpoint`, `Agent:TextModel`, `Agent:FallbackTextModel`, and the `Ai__TextApiKey` variable. To create images with OpenAI, set `Agent:ImageProvider` to `OpenAi`, `Agent:ImageModel` to an OpenAI image model such as `gpt-image-2.6-flare`, and `Ai__ImageApiKey` to an OpenAI key.
 
 ### AI instructions
 
@@ -32,7 +44,7 @@ The instructions sent to the AI are plain text files in the `Prompts` folder bes
 | `topics.txt` | What the page posts about |
 | `write-post.txt` | Tone, length, language, and rules for the post text |
 | `match-media.txt` | How the text should relate to a file from the `Media` folder |
-| `create-image.txt` | Style and rules for generated images |
+| `create-image.txt` | Tells the text AI how to describe the image that will be generated |
 | `check-repeats.txt` | What counts as repeating an earlier post |
 
 Edit and save a file, and the change applies to the next draft. There is no need to republish or restart. Make lasting changes in `FbPageAgent\Prompts` too, because publishing replaces the deployed files when the project's copies are newer.
@@ -41,17 +53,18 @@ Edit and save a file, and the change applies to the next draft. There is no need
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `RequireApproval` | `true` | Publish only drafts approved with `--review`. When `false`, posts are published without review. |
+| `RequireApproval` | `false` | `false` publishes posts without review. `true` publishes only drafts approved with `--review`. |
 | `DraftLeadMinutes` | `120` | How long before `DailyPostTime` the draft is written, so there is time to review it. Never earlier than midnight. |
 | `MaxAttempts` | `4` | Attempts allowed for writing the draft, and again for publishing it. |
 | `RetryDelayMinutes` | `5` | Delay before the first retry. It doubles after each further failure. |
 | `HistorySize` | `365` | Number of recent posts that a new draft must differ from. `0` turns this off. |
 | `SendImagesToAi` | `true` | Send the selected image to the AI provider. |
 | `GenerateImages` | `true` | Create an AI image for each post that has no file from the `Media` folder. |
-| `OpenAiImageModel` | `gpt-image-2.6-flare` | Model that creates the images. |
-| `OpenAiImageEndpoint` | OpenAI | Address of the image generation API. |
-| `ImageSize` | `1536x1024` | `1024x1024` is square and `1024x1536` is portrait. |
-| `ImageQuality` | `medium` | `low`, `medium`, `high`, `xhigh`, or `max`. Higher quality costs more. |
+| `FallbackTextModel` | `gemini-3.5-flash-lite` | Used when `TextModel` is overloaded, out of quota, or too slow. Empty turns this off. |
+| `TextTimeoutSeconds` | `60` | How long `TextModel` may take before the fallback is used. |
+| `ImageProvider` | `Cloudflare` | `Cloudflare` or `OpenAi`. |
+| `ImageModel` | `@cf/black-forest-labs/flux-1-schnell` | Model that creates the images. |
+| `ImageSize`, `ImageQuality` | `1536x1024`, `medium` | Used by OpenAI only. |
 
 ## Test and publish
 
@@ -62,11 +75,11 @@ dotnet run --project FbPageAgent -- --dry-run
 dotnet publish FbPageAgent -c Release -r win-x64 --self-contained true
 ```
 
-`--dry-run` asks the AI provider for a draft and prints it; it does **not** publish to Facebook or save the draft. If the draft needs a generated image, one is created and saved in `data\images`, at the usual cost.
+`--dry-run` asks the AI provider for a draft and prints it; it does **not** publish to Facebook or save the draft. If the draft needs a generated image, one is created and saved in `data\images`.
 
 ## Review the daily draft
 
-With the default settings, the draft is ready at 07:00 and is published at 09:00 if you have approved it. Run this from the folder that contains the published executable:
+This applies when `Agent:RequireApproval` is `true`. With a posting time of 09:00, the draft is then ready at 07:00 and is published at 09:00 if you have approved it. Run this from the folder that contains the published executable:
 
 ```powershell
 .\FbPageAgent.exe --review
@@ -110,6 +123,6 @@ To stop or remove it, run `Stop-Service FbPageAgent` and then `sc.exe delete FbP
 - If an image cannot be created after the last attempt, the post continues as text only.
 - Generated images are kept in `data\images`. You can delete the ones that are no longer waiting to be published.
 - If the connection fails before Facebook confirms a post, the post may already be on the Page. The agent does not retry in that case, to avoid a duplicate. Check the Page, then run `--review` if the post is missing.
-- AI-generated posts can be inaccurate. Check the facts before you approve a draft, especially if you plan to turn off `RequireApproval`.
+- AI-generated posts can be inaccurate. With `RequireApproval` set to `false`, nobody checks a post before it is public.
 - The AI judges whether two posts are too similar, so it can miss one. Use the review step to replace a draft that feels repetitive.
 - The Page token must be valid and authorized for the target Page. Meta may require app review or business verification for the permissions and token setup you use.

@@ -2,10 +2,15 @@ using System.Text;
 using FbPageAgent;
 using Microsoft.Extensions.Options;
 
-var builder = Host.CreateApplicationBuilder(args);
+// Settings always come from the folder of the executable, wherever the command is run from.
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory
+});
 builder.Services.Configure<AgentOptions>(
     builder.Configuration.GetSection(AgentOptions.SectionName));
-builder.Services.AddHttpClient<OpenAiClient>(client =>
+builder.Services.AddHttpClient<AiClient>(client =>
     client.Timeout = TimeSpan.FromMinutes(5));
 builder.Services.AddTransient<PostGenerator>();
 builder.Services.AddTransient<ImageGenerator>();

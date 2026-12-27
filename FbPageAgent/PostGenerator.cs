@@ -10,8 +10,8 @@ public sealed record GeneratedPost(string Text, string Topic);
 public sealed class DuplicateContentException(string message) : Exception(message);
 
 public sealed class PostGenerator(
-    OpenAiClient openAiClient,
-    IOptions<AgentOptions> options,
+    AiClient aiClient,
+    IOptionsMonitor<AgentOptions> options,
     PromptLibrary prompts,
     ILogger<PostGenerator> logger)
 {
@@ -19,7 +19,7 @@ public sealed class PostGenerator(
     private const int MaxAvoidedPostLength = 300;
     private const int MaxDrafts = 3;
 
-    private readonly AgentOptions _options = options.Value;
+    private AgentOptions Settings => options.CurrentValue;
 
     /// <param name="mediaPath">Image or video that will be attached, or null for a text-only post.</param>
     /// <param name="postsToAvoid">Topics or texts of earlier posts that must not be repeated.</param>
@@ -55,7 +55,7 @@ public sealed class PostGenerator(
         string? mediaPath,
         IReadOnlyCollection<string> avoided,
         CancellationToken cancellationToken) =>
-        await CompleteAsync(
+        await aiClient.CompleteAsync(
             await prompts.ReadAsync(PromptLibrary.WritePost, cancellationToken),
             await BuildUserContentAsync(mediaPath, avoided, cancellationToken),
             cancellationToken);
@@ -80,7 +80,7 @@ public sealed class PostGenerator(
         prompt.Append("\n\nNew draft:\n").Append(text);
 
         // The answer format stays in code because the parsing below depends on it.
-        var answer = await CompleteAsync(
+        var answer = await aiClient.CompleteAsync(
             await prompts.ReadAsync(PromptLibrary.CheckRepeats, cancellationToken) +
             "\n\nAnswer with JSON only: " +
             "{\"topic\": \"one sentence of at most 20 words naming the draft's specific subject and main " +
@@ -116,36 +116,6 @@ public sealed class PostGenerator(
     {
         var line = post.ReplaceLineEndings(" ");
         return line.Length > MaxAvoidedPostLength ? line[..MaxAvoidedPostLength] : line;
-    }
-
-    private async Task<string> CompleteAsync(
-        string systemPrompt,
-        object userContent,
-        CancellationToken cancellationToken)
-    {
-        // No temperature: current OpenAI reasoning models reject requests that set it.
-        using var document = await openAiClient.PostAsync(
-            _options.OpenAiEndpoint,
-            new
-            {
-                model = _options.OpenAiModel,
-                messages = new object[]
-                {
-                    new { role = "system", content = systemPrompt },
-                    new { role = "user", content = userContent }
-                }
-            },
-            cancellationToken);
-        var content = document.RootElement
-            .GetProperty("choices")[0]
-            .GetProperty("message")
-            .GetProperty("content")
-            .GetString()
-            ?.Trim();
-
-        return string.IsNullOrEmpty(content)
-            ? throw new InvalidOperationException("The AI provider returned an empty answer.")
-            : content;
     }
 
     private async Task<object> BuildUserContentAsync(
@@ -205,13 +175,13 @@ public sealed class PostGenerator(
         return new object[]
         {
             new { type = "text", text = prompt.ToString() },
-            new { type = "image_url", image_url = new { url = imageUrl, detail = "low" } }
+            new { type = "image_url", image_url = new { url = imageUrl } }
         };
     }
 
     private async Task<string?> TryReadImageAsync(string mediaPath, CancellationToken cancellationToken)
     {
-        if (!_options.SendImagesToAi || MediaLibrary.IsVideo(mediaPath))
+        if (!Settings.SendImagesToAi || MediaLibrary.IsVideo(mediaPath))
         {
             return null;
         }

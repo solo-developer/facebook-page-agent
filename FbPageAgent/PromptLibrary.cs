@@ -6,7 +6,7 @@ namespace FbPageAgent;
 /// Reads the AI instructions from the text files in the prompts folder. Files are read on every
 /// use, so an edit applies to the next draft without a restart.
 /// </summary>
-public sealed class PromptLibrary(IOptions<AgentOptions> options)
+public sealed class PromptLibrary(IOptionsMonitor<AgentOptions> options)
 {
     public const string Topics = "topics.txt";
     public const string WritePost = "write-post.txt";
@@ -17,7 +17,7 @@ public sealed class PromptLibrary(IOptions<AgentOptions> options)
     public async Task<string> ReadAsync(string fileName, CancellationToken cancellationToken)
     {
         var path = Path.Combine(
-            AgentOptions.ResolveDirectory(options.Value.PromptsDirectory),
+            AgentOptions.ResolveDirectory(options.CurrentValue.PromptsDirectory),
             fileName);
         var prompt = File.Exists(path)
             ? (await File.ReadAllTextAsync(path, cancellationToken)).Trim()

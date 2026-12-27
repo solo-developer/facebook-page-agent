@@ -4,7 +4,7 @@ namespace FbPageAgent;
 
 public sealed class Worker(
     ILogger<Worker> logger,
-    IOptions<AgentOptions> options,
+    IOptionsMonitor<AgentOptions> options,
     PostSchedule schedule,
     MediaLibrary mediaLibrary,
     PostGenerator postGenerator,
@@ -12,22 +12,11 @@ public sealed class Worker(
     FacebookPublisher facebookPublisher,
     PostStateStore stateStore) : BackgroundService
 {
-    private readonly AgentOptions _options = options.Value;
+    private AgentOptions Settings => options.CurrentValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (_options.MediaProbability is < 0 or > 1)
-        {
-            throw new InvalidOperationException(
-                "Agent:MediaProbability must be between 0 and 1.");
-        }
-
-        if (_options.MaxAttempts < 1 || _options.RetryDelayMinutes < 1 || _options.HistorySize < 0)
-        {
-            throw new InvalidOperationException(
-                "Agent:MaxAttempts and Agent:RetryDelayMinutes must be at least 1, and " +
-                "Agent:HistorySize cannot be negative.");
-        }
+        ValidateSettings();
 
         logger.LogInformation(
             "Facebook Page agent is running. Drafts at {DraftTime}, posts at {PostTime} ({TimeZone}). " +
@@ -35,7 +24,7 @@ public sealed class Worker(
             schedule.DraftTime,
             schedule.PostTime,
             schedule.TimeZone.Id,
-            _options.RequireApproval);
+            Settings.RequireApproval);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -45,16 +34,35 @@ public sealed class Worker(
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogError(exception, "The agent could not read or save its state. Trying again shortly.");
+                logger.LogError(exception, "The agent could not complete this check. Trying again shortly.");
             }
 
             await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
         }
     }
 
+    private void ValidateSettings()
+    {
+        if (Settings.MediaProbability is < 0 or > 1)
+        {
+            throw new InvalidOperationException(
+                "Agent:MediaProbability must be between 0 and 1.");
+        }
+
+        if (Settings.MaxAttempts < 1 || Settings.RetryDelayMinutes < 1 || Settings.HistorySize < 0 ||
+            Settings.TextTimeoutSeconds < 1)
+        {
+            throw new InvalidOperationException(
+                "Agent:MaxAttempts, Agent:RetryDelayMinutes, and Agent:TextTimeoutSeconds must be at least 1, and " +
+                "Agent:HistorySize cannot be negative.");
+        }
+    }
+
     /// <summary>Moves today's post forward by whichever steps are due now.</summary>
     public async Task RunOnceAsync(CancellationToken cancellationToken)
     {
+        // Settings can change while the agent runs, so check them every time.
+        ValidateSettings();
         await CloseInterruptedPublishAsync(cancellationToken);
 
         var localNow = schedule.LocalNow;
@@ -81,6 +89,22 @@ public sealed class Worker(
         if (IsDue(state.Current!, DraftStatus.Illustrating))
         {
             await IllustrateAsync(state.Current!, cancellationToken);
+            state = await stateStore.ReadAsync(cancellationToken);
+        }
+
+        if (!Settings.RequireApproval && state.Current!.Status == DraftStatus.PendingReview)
+        {
+            // Review was turned off while this draft was waiting for it.
+            await stateStore.UpdateAsync(current =>
+            {
+                if (current.Current?.Status != DraftStatus.PendingReview)
+                {
+                    return false;
+                }
+
+                current.Current.Status = DraftStatus.Approved;
+                return true;
+            }, cancellationToken);
             state = await stateStore.ReadAsync(cancellationToken);
         }
 
@@ -130,7 +154,7 @@ public sealed class Worker(
         {
             post = await postGenerator.GenerateAsync(
                 draft.MediaPath,
-                [.. state.RecentTopics(_options.HistorySize), .. draft.RejectedTexts],
+                [.. state.RecentTopics(Settings.HistorySize), .. draft.RejectedTexts],
                 cancellationToken);
         }
         catch (DuplicateContentException) when (draft.MediaPath is not null)
@@ -153,7 +177,7 @@ public sealed class Worker(
             return;
         }
 
-        var needsImage = draft.MediaPath is null && _options.GenerateImages;
+        var needsImage = draft.MediaPath is null && Settings.GenerateImages;
         await UpdateDraftAsync(current =>
         {
             current.Text = post.Text;
@@ -179,7 +203,7 @@ public sealed class Worker(
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            if (draft.Attempts + 1 < _options.MaxAttempts)
+            if (draft.Attempts + 1 < Settings.MaxAttempts)
             {
                 await RecordFailureAsync(
                     DraftStatus.Illustrating,
@@ -206,11 +230,11 @@ public sealed class Worker(
     }
 
     private DraftStatus ReadyStatus =>
-        _options.RequireApproval ? DraftStatus.PendingReview : DraftStatus.Approved;
+        Settings.RequireApproval ? DraftStatus.PendingReview : DraftStatus.Approved;
 
     private void LogReady(PostDraft draft)
     {
-        if (_options.RequireApproval)
+        if (Settings.RequireApproval)
         {
             logger.LogInformation(
                 "The draft for {Date} is waiting for approval. Run FbPageAgent.exe --review.",
@@ -280,19 +304,19 @@ public sealed class Worker(
         {
             attempts = ++draft.Attempts;
             draft.LastError = exception.Message;
-            if (attempts >= _options.MaxAttempts)
+            if (attempts >= Settings.MaxAttempts)
             {
                 draft.Status = DraftStatus.Failed;
                 draft.NextAttemptUtc = null;
                 return;
             }
 
-            delay = TimeSpan.FromMinutes(_options.RetryDelayMinutes * Math.Pow(2, attempts - 1));
+            delay = TimeSpan.FromMinutes(Settings.RetryDelayMinutes * Math.Pow(2, attempts - 1));
             draft.Status = retryStatus;
             draft.NextAttemptUtc = schedule.UtcNow + delay;
         }, cancellationToken);
 
-        if (attempts >= _options.MaxAttempts)
+        if (attempts >= Settings.MaxAttempts)
         {
             logger.LogError(
                 exception,
@@ -308,7 +332,7 @@ public sealed class Worker(
                 "{Step} failed (attempt {Attempt} of {MaxAttempts}). Next attempt in {Minutes} minutes.",
                 step,
                 attempts,
-                _options.MaxAttempts,
+                Settings.MaxAttempts,
                 delay.TotalMinutes);
         }
     }

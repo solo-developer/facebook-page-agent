@@ -3,7 +3,7 @@ using Microsoft.Extensions.Options;
 namespace FbPageAgent;
 
 /// <summary>Finds and describes the images and videos that can accompany a post.</summary>
-public sealed class MediaLibrary(IOptions<AgentOptions> options)
+public sealed class MediaLibrary(IOptionsMonitor<AgentOptions> options)
 {
     private static readonly Dictionary<string, string> ContentTypes =
         new(StringComparer.OrdinalIgnoreCase)
@@ -15,7 +15,7 @@ public sealed class MediaLibrary(IOptions<AgentOptions> options)
             [".mov"] = "video/quicktime"
         };
 
-    private readonly AgentOptions _options = options.Value;
+    private AgentOptions Settings => options.CurrentValue;
 
     public static bool IsVideo(string path) =>
         GetContentType(path).StartsWith("video/", StringComparison.Ordinal);
@@ -28,8 +28,8 @@ public sealed class MediaLibrary(IOptions<AgentOptions> options)
     /// </summary>
     public string? PickNext(string? lastFileName)
     {
-        var directory = AgentOptions.ResolveDirectory(_options.MediaDirectory);
-        if (!Directory.Exists(directory) || Random.Shared.NextDouble() >= _options.MediaProbability)
+        var directory = AgentOptions.ResolveDirectory(Settings.MediaDirectory);
+        if (!Directory.Exists(directory) || Random.Shared.NextDouble() >= Settings.MediaProbability)
         {
             return null;
         }
