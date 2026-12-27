@@ -22,8 +22,8 @@ public sealed class AgentOptions
     /// <summary>Delay before the first retry. It doubles after every further failure.</summary>
     public int RetryDelayMinutes { get; set; } = 5;
 
-    /// <summary>How many published posts are remembered and sent to the AI as topics to avoid.</summary>
-    public int HistorySize { get; set; } = 30;
+    /// <summary>How many of the latest posts a new draft must differ from. All posts stay on record.</summary>
+    public int HistorySize { get; set; } = 365;
 
     /// <summary>Send the selected image to the AI provider. Turn off for models without vision.</summary>
     public bool SendImagesToAi { get; set; } = true;

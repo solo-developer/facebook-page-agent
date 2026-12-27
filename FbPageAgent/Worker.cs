@@ -117,13 +117,27 @@ public sealed class Worker(
     private async Task WriteDraftAsync(AgentState state, CancellationToken cancellationToken)
     {
         var draft = state.Current!;
-        string text;
+        GeneratedPost post;
         try
         {
-            text = await postGenerator.GenerateAsync(
+            post = await postGenerator.GenerateAsync(
                 draft.MediaPath,
-                [.. state.History.Select(post => post.Text), .. draft.RejectedTexts],
+                [.. state.RecentTopics(_options.HistorySize), .. draft.RejectedTexts],
                 cancellationToken);
+        }
+        catch (DuplicateContentException) when (draft.MediaPath is not null)
+        {
+            // The file only leads to topics that were already covered, so move on without it.
+            await stateStore.UpdateAsync(current =>
+            {
+                current.LastMediaFile = Path.GetFileName(draft.MediaPath);
+                current.Current!.MediaPath = null;
+                return true;
+            }, cancellationToken);
+            logger.LogWarning(
+                "Every draft about {Media} repeated an earlier post. Today's post will be text only.",
+                Path.GetFileName(draft.MediaPath));
+            return;
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -133,7 +147,8 @@ public sealed class Worker(
 
         await UpdateDraftAsync(current =>
         {
-            current.Text = text;
+            current.Text = post.Text;
+            current.Topic = post.Topic;
             current.Status = _options.RequireApproval ? DraftStatus.PendingReview : DraftStatus.Approved;
             current.Attempts = 0;
             current.NextAttemptUtc = null;
@@ -277,16 +292,13 @@ public sealed class Worker(
             reason);
     }
 
-    private void Remember(AgentState state)
+    private static void Remember(AgentState state)
     {
         var draft = state.Current!;
         state.History.RemoveAll(post => post.Date == draft.Date);
-        state.History.Add(new PublishedPost(draft.Date, draft.Text!));
-        state.History.RemoveRange(0, Math.Max(0, state.History.Count - _options.HistorySize));
-        if (draft.MediaPath is not null)
-        {
-            state.LastMediaFile = Path.GetFileName(draft.MediaPath);
-        }
+        var mediaFile = Path.GetFileName(draft.MediaPath);
+        state.History.Add(new PublishedPost(draft.Date, draft.Text!, draft.Topic, mediaFile));
+        state.LastMediaFile = mediaFile ?? state.LastMediaFile;
     }
 
     private Task UpdateDraftAsync(Action<PostDraft> change, CancellationToken cancellationToken) =>

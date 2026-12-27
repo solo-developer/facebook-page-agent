@@ -37,6 +37,11 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
         Console.WriteLine($"Date:   {draft.Date:yyyy-MM-dd}");
         Console.WriteLine($"Status: {draft.Status}");
         Console.WriteLine($"Media:  {draft.MediaPath ?? "none (text only)"}");
+        if (draft.Topic is not null)
+        {
+            Console.WriteLine($"Topic:  {draft.Topic}");
+        }
+
         if (draft.LastError is not null)
         {
             Console.WriteLine($"Error:  {draft.LastError}");
@@ -74,7 +79,11 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
 
                 await ChangeAsync(
                     draft,
-                    current => current.Text = edited,
+                    current =>
+                    {
+                        current.Text = edited;
+                        current.Topic = null;
+                    },
                     "Saved. The edited draft still needs your approval.",
                     cancellationToken);
                 return false;
@@ -86,6 +95,7 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
                     {
                         current.RejectedTexts.Add(current.Text!);
                         current.Text = null;
+                        current.Topic = null;
                         current.Status = DraftStatus.Drafting;
                     },
                     "The service will write a new draft shortly. Run --review again in a minute.",

@@ -29,7 +29,7 @@ The service uses an OpenAI-compatible chat completions endpoint. Set `Agent:Open
 | `DraftLeadMinutes` | `120` | How long before `DailyPostTime` the draft is written, so there is time to review it. Never earlier than midnight. |
 | `MaxAttempts` | `4` | Attempts allowed for writing the draft, and again for publishing it. |
 | `RetryDelayMinutes` | `5` | Delay before the first retry. It doubles after each further failure. |
-| `HistorySize` | `30` | Number of recent posts the AI is told not to repeat. |
+| `HistorySize` | `365` | Number of recent posts that a new draft must differ from. `0` turns this off. |
 | `SendImagesToAi` | `true` | Send the selected image to the AI provider. |
 
 ## Test and publish
@@ -55,6 +55,20 @@ You can approve the draft, edit it in Notepad, ask for a different one, or skip 
 
 The service must be running, because it does the writing and publishing. If access to the `data` folder is denied, use an elevated PowerShell window.
 
+## Avoid repeated content
+
+The agent records the date, text, topic, and media file of every post it publishes. To list them, run:
+
+```powershell
+.\FbPageAgent.exe --history
+```
+
+Each new draft is compared with the recorded topics in a second AI request. A draft that repeats an earlier post is discarded and rewritten, up to three times. If all three repeat earlier posts, the agent drops the selected media file and writes a text-only post, or treats it as a failed attempt if there was no media.
+
+- Only posts published by this agent are recorded. Posts you add to the Page yourself are not.
+- A draft that you edit during review is not checked again.
+- The record is in `data\agent-state.json`. Back it up, and keep it when you move or reinstall the agent.
+
 ## Install the Windows service
 
 Run the following in an elevated PowerShell window after publishing:
@@ -74,5 +88,5 @@ To stop or remove it, run `Stop-Service FbPageAgent` and then `sc.exe delete FbP
 - Failed attempts are retried automatically. After the last attempt the agent gives up for the day; fix the cause and run `--review` to try again.
 - If the connection fails before Facebook confirms a post, the post may already be on the Page. The agent does not retry in that case, to avoid a duplicate. Check the Page, then run `--review` if the post is missing.
 - AI-generated posts can be inaccurate. Check the facts before you approve a draft, especially if you plan to turn off `RequireApproval`.
-- The AI is told to avoid recent topics, but this is an instruction, not a guarantee. Use the review step to replace a draft that feels repetitive.
+- The AI judges whether two posts are too similar, so it can miss one. Use the review step to replace a draft that feels repetitive.
 - The Page token must be valid and authorized for the target Page. Meta may require app review or business verification for the permissions and token setup you use.

@@ -6,6 +6,11 @@ using Microsoft.Extensions.Options;
 
 namespace FbPageAgent;
 
+public sealed record GeneratedPost(string Text, string Topic);
+
+/// <summary>Every draft the AI wrote was too similar to an earlier post.</summary>
+public sealed class DuplicateContentException(string message) : Exception(message);
+
 public sealed class PostGenerator(
     HttpClient httpClient,
     IOptions<AgentOptions> options,
@@ -14,14 +19,117 @@ public sealed class PostGenerator(
 {
     private const long MaxImageBytes = 15 * 1024 * 1024;
     private const int MaxAvoidedPostLength = 300;
+    private const int MaxDrafts = 3;
 
     private readonly AgentOptions _options = options.Value;
 
     /// <param name="mediaPath">Image or video that will be attached, or null for a text-only post.</param>
-    /// <param name="postsToAvoid">Earlier posts whose topics must not be repeated.</param>
-    public async Task<string> GenerateAsync(
+    /// <param name="postsToAvoid">Topics or texts of earlier posts that must not be repeated.</param>
+    /// <exception cref="DuplicateContentException">No draft was different enough.</exception>
+    public async Task<GeneratedPost> GenerateAsync(
         string? mediaPath,
         IReadOnlyCollection<string> postsToAvoid,
+        CancellationToken cancellationToken)
+    {
+        var avoided = postsToAvoid.Select(Shorten).ToList();
+        for (var attempt = 1; attempt <= MaxDrafts; attempt++)
+        {
+            var text = await WriteAsync(mediaPath, avoided, cancellationToken);
+            var (topic, similarTo) = await CheckAsync(text, avoided, cancellationToken);
+            if (similarTo is null)
+            {
+                return new GeneratedPost(text, topic);
+            }
+
+            logger.LogInformation(
+                "Discarded a draft about \"{Topic}\" because it is too similar to \"{Earlier}\".",
+                topic,
+                similarTo);
+            avoided.Add(Shorten(topic));
+        }
+
+        throw new DuplicateContentException(
+            $"All {MaxDrafts} drafts were too similar to earlier posts. " +
+            "Consider widening Agent:TopicGuidance.");
+    }
+
+    private async Task<string> WriteAsync(
+        string? mediaPath,
+        IReadOnlyCollection<string> avoided,
+        CancellationToken cancellationToken) =>
+        await CompleteAsync(
+            "Write one useful Facebook Page post about technical and practical topics. " +
+            "Be accurate, approachable, and specific. Avoid invented facts, clickbait, " +
+            "and claims that you performed actions. Return only the post text, with at " +
+            "most a few relevant hashtags.",
+            await BuildUserContentAsync(mediaPath, avoided, cancellationToken),
+            0.7,
+            cancellationToken);
+
+    /// <summary>Names the draft's topic and finds the earlier post it repeats, if there is one.</summary>
+    private async Task<(string Topic, string? SimilarTo)> CheckAsync(
+        string text,
+        IReadOnlyList<string> earlierPosts,
+        CancellationToken cancellationToken)
+    {
+        var prompt = new StringBuilder("Earlier posts:");
+        for (var index = 0; index < earlierPosts.Count; index++)
+        {
+            prompt.Append($"\n{index + 1}. {earlierPosts[index]}");
+        }
+
+        if (earlierPosts.Count == 0)
+        {
+            prompt.Append(" none");
+        }
+
+        prompt.Append("\n\nNew draft:\n").Append(text);
+
+        var answer = await CompleteAsync(
+            "You check a Facebook Page for repeated content. Compare the new draft with the numbered " +
+            "earlier posts. It is a repeat if a follower would feel they had already read it: the same " +
+            "subject with the same main advice, even in different words. Sharing only a broad field, " +
+            "such as cybersecurity, is not a repeat. Answer with JSON only: " +
+            "{\"topic\": \"one sentence of at most 20 words naming the draft's specific subject and main " +
+            "advice\", \"duplicateOf\": number of the closest repeated post, or 0 if there is none}",
+            prompt.ToString(),
+            0,
+            cancellationToken);
+
+        try
+        {
+            // Some models wrap JSON in a code block, so read only the object itself.
+            var start = answer.IndexOf('{');
+            var end = answer.LastIndexOf('}');
+            using var document = JsonDocument.Parse(answer[Math.Max(start, 0)..(end + 1)]);
+            var topic = document.RootElement.GetProperty("topic").GetString()?.Trim();
+            var duplicateOf = document.RootElement.GetProperty("duplicateOf").GetInt32();
+            if (!string.IsNullOrEmpty(topic) && duplicateOf >= 0 && duplicateOf <= earlierPosts.Count)
+            {
+                return (topic, duplicateOf == 0 ? null : earlierPosts[duplicateOf - 1]);
+            }
+        }
+        catch (Exception exception) when (exception is
+            JsonException or InvalidOperationException or KeyNotFoundException or
+            FormatException or ArgumentOutOfRangeException)
+        {
+            // Reported below: an unchecked draft must not be used.
+        }
+
+        throw new InvalidOperationException(
+            "The AI provider did not give a usable answer to the repeated-content check.");
+    }
+
+    private static string Shorten(string post)
+    {
+        var line = post.ReplaceLineEndings(" ");
+        return line.Length > MaxAvoidedPostLength ? line[..MaxAvoidedPostLength] : line;
+    }
+
+    private async Task<string> CompleteAsync(
+        string systemPrompt,
+        object userContent,
+        double temperature,
         CancellationToken cancellationToken)
     {
         var apiKey = configuration["OpenAI:ApiKey"];
@@ -43,21 +151,18 @@ public sealed class PostGenerator(
         request.Content = JsonContent.Create(new
         {
             model = _options.OpenAiModel,
-            temperature = 0.7,
+            temperature,
             messages = new object[]
             {
                 new
                 {
                     role = "system",
-                    content = "Write one useful Facebook Page post about technical and practical topics. " +
-                              "Be accurate, approachable, and specific. Avoid invented facts, clickbait, " +
-                              "and claims that you performed actions. Return only the post text, with at " +
-                              "most a few relevant hashtags."
+                    content = systemPrompt
                 },
                 new
                 {
                     role = "user",
-                    content = await BuildUserContentAsync(mediaPath, postsToAvoid, cancellationToken)
+                    content = userContent
                 }
             }
         });
@@ -81,7 +186,7 @@ public sealed class PostGenerator(
 
         if (string.IsNullOrWhiteSpace(content))
         {
-            throw new InvalidOperationException("The AI provider returned an empty post.");
+            throw new InvalidOperationException("The AI provider returned an empty answer.");
         }
 
         return content;
@@ -89,22 +194,20 @@ public sealed class PostGenerator(
 
     private async Task<object> BuildUserContentAsync(
         string? mediaPath,
-        IReadOnlyCollection<string> postsToAvoid,
+        IReadOnlyCollection<string> avoided,
         CancellationToken cancellationToken)
     {
         var prompt = new StringBuilder(
             $"Create a fresh post based on this page guidance: {_options.TopicGuidance}");
 
-        if (postsToAvoid.Count > 0)
+        if (avoided.Count > 0)
         {
             prompt.Append(
-                "\n\nThe posts below were already written. Choose a clearly different topic, and do not " +
-                "reuse their tips, examples, or opening lines:");
-            foreach (var post in postsToAvoid)
+                "\n\nThese topics were already covered. Choose a clearly different topic, and do not " +
+                "reuse their tips or examples:");
+            foreach (var post in avoided)
             {
-                var summary = post.ReplaceLineEndings(" ");
-                prompt.Append("\n- ").Append(
-                    summary.Length > MaxAvoidedPostLength ? summary[..MaxAvoidedPostLength] : summary);
+                prompt.Append("\n- ").Append(post);
             }
         }
 

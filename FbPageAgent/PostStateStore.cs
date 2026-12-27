@@ -20,6 +20,10 @@ public sealed class PostDraft
     public DateOnly Date { get; set; }
     public DraftStatus Status { get; set; }
     public string? Text { get; set; }
+
+    /// <summary>One sentence on what the post covers. Null after a manual edit.</summary>
+    public string? Topic { get; set; }
+
     public string? MediaPath { get; set; }
     public int Attempts { get; set; }
     public DateTimeOffset? NextAttemptUtc { get; set; }
@@ -32,13 +36,19 @@ public sealed class PostDraft
     public List<string> RejectedTexts { get; set; } = [];
 }
 
-public sealed record PublishedPost(DateOnly Date, string Text);
+public sealed record PublishedPost(DateOnly Date, string Text, string? Topic = null, string? MediaFile = null);
 
 public sealed class AgentState
 {
     public PostDraft? Current { get; set; }
     public string? LastMediaFile { get; set; }
+
+    /// <summary>Every post the agent has published, oldest first.</summary>
     public List<PublishedPost> History { get; set; } = [];
+
+    /// <summary>What the latest posts covered, falling back to the text when there is no topic.</summary>
+    public IEnumerable<string> RecentTopics(int count) =>
+        History.TakeLast(count).Select(post => post.Topic ?? post.Text);
 }
 
 /// <summary>
