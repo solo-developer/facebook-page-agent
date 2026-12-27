@@ -1,6 +1,6 @@
 # Facebook Page Agent
 
-A .NET 10 worker that writes one practical technology post each day, waits for your approval, and publishes it to a Facebook Page. It runs as a Windows service or as a console app. Images and videos are optional and are uploaded directly to Meta; the media files do not need public URLs.
+A .NET 10 worker that writes one practical technology post each day, waits for your approval, and publishes it to a Facebook Page. It runs as a Windows service or as a console app. Posts can include an AI-generated image, or your own images and videos. Media is uploaded directly to Meta, so the files do not need public URLs.
 
 ## Configure
 
@@ -14,12 +14,28 @@ A .NET 10 worker that writes one practical technology post each day, waits for y
    ```
 
    Restrict access to the computer and service account; do not put tokens in `appsettings.json` or commit them.
-4. Adjust `Agent:DailyPostTime` (24-hour `HH:mm`), `Agent:TimeZoneId` (empty means the computer's local time zone), `Agent:TopicGuidance`, and `Agent:MediaProbability` in `FbPageAgent\appsettings.json`. The other settings are listed under [Settings](#settings).
+4. Adjust `Agent:DailyPostTime` (24-hour `HH:mm`), `Agent:TimeZoneId` (empty means the computer's local time zone), and `Agent:MediaProbability` in `FbPageAgent\appsettings.json`. The other settings are listed under [Settings](#settings). Restart the service after changing this file.
 5. Optionally add `.jpg`, `.jpeg`, `.png`, `.mp4`, or `.mov` files to a `Media` folder beside the published executable (create the folder if needed). Alternatively, set `Agent:MediaDirectory` to an absolute path. When media is selected, the service rotates through the files in name order.
 
    The post is written to match the selected file. Images are sent to the AI provider so it can see them. Videos are not, so describe each one in a text file named after it, for example `demo.mp4.txt`. Descriptions also work for images.
 
+6. OpenAI may require [organization verification](https://help.openai.com/en/articles/10910291-api-organization-verification) before you can generate images. To turn image generation off, set `Agent:GenerateImages` to `false`.
+
 The service uses an OpenAI-compatible chat completions endpoint. Set `Agent:OpenAiEndpoint` and `Agent:OpenAiModel` to use another compatible provider. If its model does not accept images, set `Agent:SendImagesToAi` to `false`.
+
+### AI instructions
+
+The instructions sent to the AI are plain text files in the `Prompts` folder beside the executable:
+
+| File | Purpose |
+| --- | --- |
+| `topics.txt` | What the page posts about |
+| `write-post.txt` | Tone, length, language, and rules for the post text |
+| `match-media.txt` | How the text should relate to a file from the `Media` folder |
+| `create-image.txt` | Style and rules for generated images |
+| `check-repeats.txt` | What counts as repeating an earlier post |
+
+Edit and save a file, and the change applies to the next draft. There is no need to republish or restart. Make lasting changes in `FbPageAgent\Prompts` too, because publishing replaces the deployed files when the project's copies are newer.
 
 ### Settings
 
@@ -31,6 +47,11 @@ The service uses an OpenAI-compatible chat completions endpoint. Set `Agent:Open
 | `RetryDelayMinutes` | `5` | Delay before the first retry. It doubles after each further failure. |
 | `HistorySize` | `365` | Number of recent posts that a new draft must differ from. `0` turns this off. |
 | `SendImagesToAi` | `true` | Send the selected image to the AI provider. |
+| `GenerateImages` | `true` | Create an AI image for each post that has no file from the `Media` folder. |
+| `OpenAiImageModel` | `gpt-image-2.6-flare` | Model that creates the images. |
+| `OpenAiImageEndpoint` | OpenAI | Address of the image generation API. |
+| `ImageSize` | `1536x1024` | `1024x1024` is square and `1024x1536` is portrait. |
+| `ImageQuality` | `medium` | `low`, `medium`, `high`, `xhigh`, or `max`. Higher quality costs more. |
 
 ## Test and publish
 
@@ -41,7 +62,7 @@ dotnet run --project FbPageAgent -- --dry-run
 dotnet publish FbPageAgent -c Release -r win-x64 --self-contained true
 ```
 
-`--dry-run` asks the AI provider for a draft and prints it; it does **not** publish to Facebook or save the draft.
+`--dry-run` asks the AI provider for a draft and prints it; it does **not** publish to Facebook or save the draft. If the draft needs a generated image, one is created and saved in `data\images`, at the usual cost.
 
 ## Review the daily draft
 
@@ -51,7 +72,7 @@ With the default settings, the draft is ready at 07:00 and is published at 09:00
 .\FbPageAgent.exe --review
 ```
 
-You can approve the draft, edit it in Notepad, ask for a different one, or skip the day. A draft approved after the posting time is published within about 30 seconds. A draft that is not approved by midnight is dropped.
+You can approve the draft, edit the text in Notepad, ask for a different draft, view or remove the media, ask for a new AI image, or skip the day. A draft approved after the posting time is published within about 30 seconds. A draft that is not approved by midnight is dropped.
 
 The service must be running, because it does the writing and publishing. If access to the `data` folder is denied, use an elevated PowerShell window.
 
@@ -63,7 +84,7 @@ The agent records the date, text, topic, and media file of every post it publish
 .\FbPageAgent.exe --history
 ```
 
-Each new draft is compared with the recorded topics in a second AI request. A draft that repeats an earlier post is discarded and rewritten, up to three times. If all three repeat earlier posts, the agent drops the selected media file and writes a text-only post, or treats it as a failed attempt if there was no media.
+Each new draft is compared with the recorded topics in a second AI request. A draft that repeats an earlier post is discarded and rewritten, up to three times. If all three repeat earlier posts, the agent drops the selected media file and writes a post without it, or treats it as a failed attempt if there was no media.
 
 - Only posts published by this agent are recorded. Posts you add to the Page yourself are not.
 - A draft that you edit during review is not checked again.
@@ -86,6 +107,8 @@ To stop or remove it, run `Stop-Service FbPageAgent` and then `sc.exe delete FbP
 
 - The agent publishes at most one post per calendar day.
 - Failed attempts are retried automatically. After the last attempt the agent gives up for the day; fix the cause and run `--review` to try again.
+- If an image cannot be created after the last attempt, the post continues as text only.
+- Generated images are kept in `data\images`. You can delete the ones that are no longer waiting to be published.
 - If the connection fails before Facebook confirms a post, the post may already be on the Page. The agent does not retry in that case, to avoid a duplicate. Check the Page, then run `--review` if the post is missing.
 - AI-generated posts can be inaccurate. Check the facts before you approve a draft, especially if you plan to turn off `RequireApproval`.
 - The AI judges whether two posts are too similar, so it can miss one. Use the review step to replace a draft that feels repetitive.

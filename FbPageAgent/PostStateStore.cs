@@ -7,6 +7,7 @@ namespace FbPageAgent;
 public enum DraftStatus
 {
     Drafting,
+    Illustrating,
     PendingReview,
     Approved,
     Publishing,
@@ -25,6 +26,10 @@ public sealed class PostDraft
     public string? Topic { get; set; }
 
     public string? MediaPath { get; set; }
+
+    /// <summary>True when MediaPath is an AI image made for this text, not a file from the media folder.</summary>
+    public bool MediaIsGenerated { get; set; }
+
     public int Attempts { get; set; }
     public DateTimeOffset? NextAttemptUtc { get; set; }
     public string? LastError { get; set; }

@@ -28,11 +28,22 @@ public sealed class AgentOptions
     /// <summary>Send the selected image to the AI provider. Turn off for models without vision.</summary>
     public bool SendImagesToAi { get; set; } = true;
 
-    public string TopicGuidance { get; set; } =
-        "Practical software engineering, programming, cybersecurity awareness, AI, and everyday technology.";
+    /// <summary>Folder with the editable AI instructions.</summary>
+    public string PromptsDirectory { get; set; } = "Prompts";
+
     public string OpenAiEndpoint { get; set; } =
         "https://api.openai.com/v1/chat/completions";
-    public string OpenAiModel { get; set; } = "gpt-4o-mini";
+    public string OpenAiModel { get; set; } = "gpt-6-luna";
+
+    /// <summary>Create an image for posts that have no file from the media folder.</summary>
+    public bool GenerateImages { get; set; } = true;
+
+    public string OpenAiImageEndpoint { get; set; } =
+        "https://api.openai.com/v1/images/generations";
+    public string OpenAiImageModel { get; set; } = "gpt-image-2.6-flare";
+    public string ImageSize { get; set; } = "1536x1024";
+    public string ImageQuality { get; set; } = "medium";
+
     public string FacebookPageId { get; set; } = "";
     public string FacebookGraphApiVersion { get; set; } = "v24.0";
 

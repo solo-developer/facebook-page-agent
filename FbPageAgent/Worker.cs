@@ -8,6 +8,7 @@ public sealed class Worker(
     PostSchedule schedule,
     MediaLibrary mediaLibrary,
     PostGenerator postGenerator,
+    ImageGenerator imageGenerator,
     FacebookPublisher facebookPublisher,
     PostStateStore stateStore) : BackgroundService
 {
@@ -77,6 +78,12 @@ public sealed class Worker(
             state = await stateStore.ReadAsync(cancellationToken);
         }
 
+        if (IsDue(state.Current!, DraftStatus.Illustrating))
+        {
+            await IllustrateAsync(state.Current!, cancellationToken);
+            state = await stateStore.ReadAsync(cancellationToken);
+        }
+
         if (time >= schedule.PostTime && IsDue(state.Current!, DraftStatus.Approved))
         {
             await PublishAsync(today, cancellationToken);
@@ -93,7 +100,8 @@ public sealed class Worker(
         {
             if (state.Current is
                 {
-                    Status: DraftStatus.Drafting or DraftStatus.PendingReview or DraftStatus.Approved
+                    Status: DraftStatus.Drafting or DraftStatus.Illustrating or
+                        DraftStatus.PendingReview or DraftStatus.Approved
                 } unfinished)
             {
                 logger.LogWarning(
@@ -135,7 +143,7 @@ public sealed class Worker(
                 return true;
             }, cancellationToken);
             logger.LogWarning(
-                "Every draft about {Media} repeated an earlier post. Today's post will be text only.",
+                "Every draft about {Media} repeated an earlier post. Today's post will be written without it.",
                 Path.GetFileName(draft.MediaPath));
             return;
         }
@@ -145,16 +153,63 @@ public sealed class Worker(
             return;
         }
 
+        var needsImage = draft.MediaPath is null && _options.GenerateImages;
         await UpdateDraftAsync(current =>
         {
             current.Text = post.Text;
             current.Topic = post.Topic;
-            current.Status = _options.RequireApproval ? DraftStatus.PendingReview : DraftStatus.Approved;
+            current.Status = needsImage ? DraftStatus.Illustrating : ReadyStatus;
             current.Attempts = 0;
             current.NextAttemptUtc = null;
             current.LastError = null;
         }, cancellationToken);
 
+        if (!needsImage)
+        {
+            LogReady(draft);
+        }
+    }
+
+    private async Task IllustrateAsync(PostDraft draft, CancellationToken cancellationToken)
+    {
+        string? imagePath = null;
+        try
+        {
+            imagePath = await imageGenerator.CreateAsync(draft.Text!, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (draft.Attempts + 1 < _options.MaxAttempts)
+            {
+                await RecordFailureAsync(
+                    DraftStatus.Illustrating,
+                    "Creating the image",
+                    exception,
+                    cancellationToken);
+                return;
+            }
+
+            // The text is good, so a missing image is no reason to lose the day's post.
+            logger.LogWarning(exception, "The image could not be created. Continuing with a text-only post.");
+        }
+
+        await UpdateDraftAsync(current =>
+        {
+            current.MediaPath = imagePath;
+            current.MediaIsGenerated = imagePath is not null;
+            current.Status = ReadyStatus;
+            current.Attempts = 0;
+            current.NextAttemptUtc = null;
+            current.LastError = imagePath is null ? current.LastError : null;
+        }, cancellationToken);
+        LogReady(draft);
+    }
+
+    private DraftStatus ReadyStatus =>
+        _options.RequireApproval ? DraftStatus.PendingReview : DraftStatus.Approved;
+
+    private void LogReady(PostDraft draft)
+    {
         if (_options.RequireApproval)
         {
             logger.LogInformation(
@@ -298,7 +353,10 @@ public sealed class Worker(
         state.History.RemoveAll(post => post.Date == draft.Date);
         var mediaFile = Path.GetFileName(draft.MediaPath);
         state.History.Add(new PublishedPost(draft.Date, draft.Text!, draft.Topic, mediaFile));
-        state.LastMediaFile = mediaFile ?? state.LastMediaFile;
+        if (!draft.MediaIsGenerated)
+        {
+            state.LastMediaFile = mediaFile ?? state.LastMediaFile;
+        }
     }
 
     private Task UpdateDraftAsync(Action<PostDraft> change, CancellationToken cancellationToken) =>

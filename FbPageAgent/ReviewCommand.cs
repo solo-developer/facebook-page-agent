@@ -1,9 +1,13 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Options;
 
 namespace FbPageAgent;
 
-/// <summary>The interactive --review command: approve, edit, replace, skip, or retry today's post.</summary>
-public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedule)
+/// <summary>The interactive --review command: approve, change, skip, or retry today's post.</summary>
+public sealed class ReviewCommand(
+    PostStateStore stateStore,
+    PostSchedule schedule,
+    IOptions<AgentOptions> options)
 {
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -18,6 +22,11 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
             }
 
             Print(draft);
+            if (draft.Status is DraftStatus.Drafting or DraftStatus.Illustrating)
+            {
+                Console.WriteLine("The service is still preparing this draft. Run --review again in a minute.");
+            }
+
             var finished = draft.Status switch
             {
                 DraftStatus.PendingReview => await ReviewAsync(draft, cancellationToken),
@@ -36,7 +45,8 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
         Console.WriteLine();
         Console.WriteLine($"Date:   {draft.Date:yyyy-MM-dd}");
         Console.WriteLine($"Status: {draft.Status}");
-        Console.WriteLine($"Media:  {draft.MediaPath ?? "none (text only)"}");
+        Console.WriteLine(
+            $"Media:  {draft.MediaPath ?? "none (text only)"}{(draft.MediaIsGenerated ? " (AI image)" : "")}");
         if (draft.Topic is not null)
         {
             Console.WriteLine($"Topic:  {draft.Topic}");
@@ -57,8 +67,34 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
 
     private async Task<bool> ReviewAsync(PostDraft draft, CancellationToken cancellationToken)
     {
-        switch (Ask("[A]pprove, [E]dit, [R]eplace with a new draft, [S]kip today, [Q]uit: "))
+        var hasMedia = draft.MediaPath is not null;
+        var canCreateImage = options.Value.GenerateImages;
+        var menu = "[A]pprove, [E]dit text, [R]eplace with a new draft, " +
+                   (hasMedia ? "[V]iew media, [T]ext only, " : "") +
+                   (canCreateImage ? "[N]ew AI image, " : "") +
+                   "[S]kip today, [Q]uit: ";
+        switch (Ask(menu))
         {
+            case "v" when hasMedia:
+                OpenMedia(draft.MediaPath!);
+                return false;
+
+            case "t" when hasMedia:
+                await ChangeAsync(draft, RemoveMedia, "The media was removed.", cancellationToken);
+                return false;
+
+            case "n" when canCreateImage:
+                await ChangeAsync(
+                    draft,
+                    current =>
+                    {
+                        RemoveMedia(current);
+                        current.Status = DraftStatus.Illustrating;
+                    },
+                    "The service will create a new image shortly. Run --review again in a minute or two.",
+                    cancellationToken);
+                return true;
+
             case "a":
                 await ChangeAsync(
                     draft,
@@ -84,7 +120,7 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
                         current.Text = edited;
                         current.Topic = null;
                     },
-                    "Saved. The edited draft still needs your approval.",
+                    "Saved. Check that any media still fits the text, then approve the draft.",
                     cancellationToken);
                 return false;
 
@@ -97,6 +133,11 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
                         current.Text = null;
                         current.Topic = null;
                         current.Status = DraftStatus.Drafting;
+                        if (current.MediaIsGenerated)
+                        {
+                            // That image illustrated the old text. Files from the media folder are kept.
+                            RemoveMedia(current);
+                        }
                     },
                     "The service will write a new draft shortly. Run --review again in a minute.",
                     cancellationToken);
@@ -156,7 +197,8 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
             if (state.Current is not { } current ||
                 current.Date != shown.Date ||
                 current.Status != shown.Status ||
-                current.Text != shown.Text)
+                current.Text != shown.Text ||
+                current.MediaPath != shown.MediaPath)
             {
                 return false;
             }
@@ -168,6 +210,23 @@ public sealed class ReviewCommand(PostStateStore stateStore, PostSchedule schedu
         Console.WriteLine(changed
             ? confirmation
             : "The draft changed while you were reviewing it, so nothing was saved. Run --review again.");
+    }
+
+    private static void RemoveMedia(PostDraft draft)
+    {
+        draft.MediaPath = null;
+        draft.MediaIsGenerated = false;
+    }
+
+    private static void OpenMedia(string path)
+    {
+        if (!File.Exists(path))
+        {
+            Console.WriteLine("The file no longer exists.");
+            return;
+        }
+
+        using var viewer = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
 
     private static string? Ask(string prompt)

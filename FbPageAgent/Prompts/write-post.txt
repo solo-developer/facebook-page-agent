@@ -1,0 +1,4 @@
+Write one useful Facebook Page post about technical and practical topics.
+Be accurate, approachable, and specific.
+Avoid invented facts, clickbait, and claims that you performed actions.
+Return only the post text, with at most a few relevant hashtags.

@@ -1,5 +1,3 @@
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
@@ -12,9 +10,9 @@ public sealed record GeneratedPost(string Text, string Topic);
 public sealed class DuplicateContentException(string message) : Exception(message);
 
 public sealed class PostGenerator(
-    HttpClient httpClient,
+    OpenAiClient openAiClient,
     IOptions<AgentOptions> options,
-    IConfiguration configuration,
+    PromptLibrary prompts,
     ILogger<PostGenerator> logger)
 {
     private const long MaxImageBytes = 15 * 1024 * 1024;
@@ -50,7 +48,7 @@ public sealed class PostGenerator(
 
         throw new DuplicateContentException(
             $"All {MaxDrafts} drafts were too similar to earlier posts. " +
-            "Consider widening Agent:TopicGuidance.");
+            $"Consider adding more topics to {PromptLibrary.Topics}.");
     }
 
     private async Task<string> WriteAsync(
@@ -58,12 +56,8 @@ public sealed class PostGenerator(
         IReadOnlyCollection<string> avoided,
         CancellationToken cancellationToken) =>
         await CompleteAsync(
-            "Write one useful Facebook Page post about technical and practical topics. " +
-            "Be accurate, approachable, and specific. Avoid invented facts, clickbait, " +
-            "and claims that you performed actions. Return only the post text, with at " +
-            "most a few relevant hashtags.",
+            await prompts.ReadAsync(PromptLibrary.WritePost, cancellationToken),
             await BuildUserContentAsync(mediaPath, avoided, cancellationToken),
-            0.7,
             cancellationToken);
 
     /// <summary>Names the draft's topic and finds the earlier post it repeats, if there is one.</summary>
@@ -85,15 +79,13 @@ public sealed class PostGenerator(
 
         prompt.Append("\n\nNew draft:\n").Append(text);
 
+        // The answer format stays in code because the parsing below depends on it.
         var answer = await CompleteAsync(
-            "You check a Facebook Page for repeated content. Compare the new draft with the numbered " +
-            "earlier posts. It is a repeat if a follower would feel they had already read it: the same " +
-            "subject with the same main advice, even in different words. Sharing only a broad field, " +
-            "such as cybersecurity, is not a repeat. Answer with JSON only: " +
+            await prompts.ReadAsync(PromptLibrary.CheckRepeats, cancellationToken) +
+            "\n\nAnswer with JSON only: " +
             "{\"topic\": \"one sentence of at most 20 words naming the draft's specific subject and main " +
             "advice\", \"duplicateOf\": number of the closest repeated post, or 0 if there is none}",
             prompt.ToString(),
-            0,
             cancellationToken);
 
         try
@@ -129,54 +121,21 @@ public sealed class PostGenerator(
     private async Task<string> CompleteAsync(
         string systemPrompt,
         object userContent,
-        double temperature,
         CancellationToken cancellationToken)
     {
-        var apiKey = configuration["OpenAI:ApiKey"];
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            throw new InvalidOperationException(
-                "OpenAI API key is missing. Set the OpenAI__ApiKey environment variable.");
-        }
-
-        if (!Uri.TryCreate(_options.OpenAiEndpoint, UriKind.Absolute, out var endpoint) ||
-            endpoint.Scheme != Uri.UriSchemeHttps)
-        {
-            throw new InvalidOperationException(
-                "Agent:OpenAiEndpoint must be an absolute HTTPS URL.");
-        }
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        request.Content = JsonContent.Create(new
-        {
-            model = _options.OpenAiModel,
-            temperature,
-            messages = new object[]
+        // No temperature: current OpenAI reasoning models reject requests that set it.
+        using var document = await openAiClient.PostAsync(
+            _options.OpenAiEndpoint,
+            new
             {
-                new
+                model = _options.OpenAiModel,
+                messages = new object[]
                 {
-                    role = "system",
-                    content = systemPrompt
-                },
-                new
-                {
-                    role = "user",
-                    content = userContent
+                    new { role = "system", content = systemPrompt },
+                    new { role = "user", content = userContent }
                 }
-            }
-        });
-
-        using var response = await httpClient.SendAsync(request, cancellationToken);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new InvalidOperationException(
-                $"AI post generation failed with HTTP {(int)response.StatusCode} ({response.StatusCode}).");
-        }
-
-        using var document = await JsonDocument.ParseAsync(
-            await response.Content.ReadAsStreamAsync(cancellationToken),
-            cancellationToken: cancellationToken);
+            },
+            cancellationToken);
         var content = document.RootElement
             .GetProperty("choices")[0]
             .GetProperty("message")
@@ -184,12 +143,9 @@ public sealed class PostGenerator(
             .GetString()
             ?.Trim();
 
-        if (string.IsNullOrWhiteSpace(content))
-        {
-            throw new InvalidOperationException("The AI provider returned an empty answer.");
-        }
-
-        return content;
+        return string.IsNullOrEmpty(content)
+            ? throw new InvalidOperationException("The AI provider returned an empty answer.")
+            : content;
     }
 
     private async Task<object> BuildUserContentAsync(
@@ -198,7 +154,8 @@ public sealed class PostGenerator(
         CancellationToken cancellationToken)
     {
         var prompt = new StringBuilder(
-            $"Create a fresh post based on this page guidance: {_options.TopicGuidance}");
+            "Create a fresh post based on this page guidance: " +
+            await prompts.ReadAsync(PromptLibrary.Topics, cancellationToken));
 
         if (avoided.Count > 0)
         {
@@ -220,9 +177,10 @@ public sealed class PostGenerator(
         var description = await MediaLibrary.ReadDescriptionAsync(mediaPath, cancellationToken);
         var imageUrl = await TryReadImageAsync(mediaPath, cancellationToken);
 
-        prompt.Append(
-            $"\n\nThis {kind} will be published with the post, so the post must be about what it shows. " +
-            $"File name: {Path.GetFileName(mediaPath)}.");
+        prompt
+            .Append("\n\n")
+            .Append(await prompts.ReadAsync(PromptLibrary.MatchMedia, cancellationToken))
+            .Append($"\nType: {kind}. File name: {Path.GetFileName(mediaPath)}.");
         if (description is not null)
         {
             prompt.Append($" Description: {description}");
