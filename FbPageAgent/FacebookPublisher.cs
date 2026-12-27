@@ -18,9 +18,10 @@ public sealed class FacebookPublisher(
 {
     private AgentOptions Settings => options.CurrentValue;
 
+    /// <returns>Facebook's ID for the post.</returns>
     /// <exception cref="PublishOutcomeUnknownException">The post may have been published.</exception>
     /// <remarks>Any other exception means the post was not published and a retry is safe.</remarks>
-    public async Task PublishAsync(
+    public async Task<string> PublishAsync(
         string message,
         string? mediaPath,
         CancellationToken cancellationToken)
@@ -97,12 +98,12 @@ public sealed class FacebookPublisher(
                 exception);
         }
 
-        EnsurePublished(statusCode, body);
+        return ReadPostId(statusCode, body);
     }
 
-    private static void EnsurePublished(int statusCode, string body)
+    private static string ReadPostId(int statusCode, string body)
     {
-        var hasId = false;
+        string? postId = null;
         string? graphError = null;
         try
         {
@@ -110,7 +111,12 @@ public sealed class FacebookPublisher(
             var root = document.RootElement;
             if (root.ValueKind == JsonValueKind.Object)
             {
-                hasId = root.TryGetProperty("id", out _);
+                // For a photo, "id" is the photo itself and "post_id" is the post that shows it.
+                if (root.TryGetProperty("post_id", out var id) || root.TryGetProperty("id", out id))
+                {
+                    postId = id.ToString();
+                }
+
                 if (root.TryGetProperty("error", out var error))
                 {
                     graphError = error.ValueKind == JsonValueKind.Object &&
@@ -132,10 +138,12 @@ public sealed class FacebookPublisher(
                 $"Facebook refused the post (HTTP {statusCode}): {graphError ?? "no details given"}");
         }
 
-        if (statusCode is < 200 or >= 300 || !hasId)
+        if (statusCode is < 200 or >= 300 || string.IsNullOrEmpty(postId))
         {
             throw new PublishOutcomeUnknownException(
                 $"Facebook answered with HTTP {statusCode} but did not confirm the post.");
         }
+
+        return postId;
     }
 }

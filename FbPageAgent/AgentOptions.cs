@@ -34,6 +34,12 @@ public sealed class AgentOptions
     /// <summary>How many of the latest posts a new draft must differ from. All posts stay on record.</summary>
     public int HistorySize { get; set; } = 365;
 
+    /// <summary>Read the reactions, comments, and shares of recent posts, and favor topics that did well.</summary>
+    public bool LearnFromEngagement { get; set; } = true;
+
+    /// <summary>Days to keep generated images. 0 keeps them forever.</summary>
+    public int ImageRetentionDays { get; set; } = 30;
+
     /// <summary>Send the selected image to the AI provider. Turn off for models without vision.</summary>
     public bool SendImagesToAi { get; set; } = true;
 

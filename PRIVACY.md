@@ -10,13 +10,14 @@ The app stores the following on the Page owner's computer:
 
 - The Page ID and a Page access token, which are used to publish posts
 - A record of the posts it has published, and the images it has created
+- The total number of reactions, comments, and shares on those posts, which it uses to choose topics
 
-The app does not collect data about the Page's followers or visitors.
+The app does not collect or store who reacted or commented, what they wrote, or any other data about individual followers or visitors.
 
 ## Services that receive data
 
 - **Facebook** receives the posts, images, and videos that are published.
-- **Google Gemini** receives writing instructions, topics of earlier posts, and any photo selected for a post, so that it can write the text.
+- **Google Gemini** receives writing instructions, topics of earlier posts, including which ones were popular, and any photo selected for a post, so that it can write the text.
 - **Cloudflare Workers AI** receives a description of the image to create.
 - **Telegram** receives the text of published posts and error messages, if the Page owner turns on alerts.
 - **The Page owner's email provider** receives drafts and published posts, including their images, and error messages, if the Page owner turns on email.

@@ -1,19 +1,56 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 
 namespace FbPageAgent;
 
 /// <summary>Creates an image that illustrates a finished post.</summary>
-public sealed class ImageGenerator(
+public sealed partial class ImageGenerator(
     AiClient aiClient,
     IOptionsMonitor<AgentOptions> options,
-    PromptLibrary prompts)
+    PromptLibrary prompts,
+    TimeProvider timeProvider,
+    ILogger<ImageGenerator> logger)
 {
     // Cloudflare's FLUX model accepts at most 2,048 characters.
     private const int MaxPromptLength = 2000;
     private const string ApiKeyName = "Ai:ImageApiKey";
 
     private AgentOptions Settings => options.CurrentValue;
+
+    private string ImagesDirectory =>
+        Path.Combine(AgentOptions.ResolveDirectory(Settings.DataDirectory), "images");
+
+    /// <summary>Deletes generated images that are past the retention time. Other files are left alone.</summary>
+    public void DeleteOldImages()
+    {
+        if (Settings.ImageRetentionDays == 0 || !Directory.Exists(ImagesDirectory))
+        {
+            return;
+        }
+
+        var limit = timeProvider.GetUtcNow().UtcDateTime.AddDays(-Settings.ImageRetentionDays);
+        foreach (var path in Directory.GetFiles(ImagesDirectory))
+        {
+            if (!GeneratedName().IsMatch(Path.GetFileName(path)) || File.GetLastWriteTimeUtc(path) >= limit)
+            {
+                continue;
+            }
+
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning("The old image {Path} could not be deleted: {Reason}", path, exception.Message);
+            }
+        }
+    }
+
+    /// <summary>The names given in CreateAsync, for example 20261228-091500-1a2b3c.jpg.</summary>
+    [GeneratedRegex(@"^\d{8}-\d{6}-[0-9a-f]{6}\.(jpg|png)$")]
+    private static partial Regex GeneratedName();
 
     /// <returns>The path of the saved image.</returns>
     public async Task<string> CreateAsync(string postText, CancellationToken cancellationToken)
@@ -33,10 +70,9 @@ public sealed class ImageGenerator(
             : await RequestFromOpenAiAsync(scene, cancellationToken);
 
         var image = ReadImage(response.RootElement);
-        var directory = Path.Combine(AgentOptions.ResolveDirectory(Settings.DataDirectory), "images");
-        Directory.CreateDirectory(directory);
+        Directory.CreateDirectory(ImagesDirectory);
         var path = Path.Combine(
-            directory,
+            ImagesDirectory,
             $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}{GetExtension(image)}");
         await File.WriteAllBytesAsync(path, image, cancellationToken);
         return path;

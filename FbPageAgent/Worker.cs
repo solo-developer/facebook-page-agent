@@ -10,6 +10,7 @@ public sealed class Worker(
     PostGenerator postGenerator,
     ImageGenerator imageGenerator,
     FacebookPublisher facebookPublisher,
+    EngagementReader engagementReader,
     PostStateStore stateStore,
     TelegramNotifier notifier,
     EmailNotifier emailNotifier) : BackgroundService
@@ -69,11 +70,11 @@ public sealed class Worker(
         }
 
         if (Settings.MaxAttempts < 1 || Settings.RetryDelayMinutes < 1 || Settings.HistorySize < 0 ||
-            Settings.TextTimeoutSeconds < 1)
+            Settings.TextTimeoutSeconds < 1 || Settings.ImageRetentionDays < 0)
         {
             throw new InvalidOperationException(
                 "Agent:MaxAttempts, Agent:RetryDelayMinutes, and Agent:TextTimeoutSeconds must be at least 1, and " +
-                "Agent:HistorySize cannot be negative.");
+                "Agent:HistorySize and Agent:ImageRetentionDays cannot be negative.");
         }
     }
 
@@ -177,6 +178,12 @@ public sealed class Worker(
                 cancellationToken);
         }
 
+        imageGenerator.DeleteOldImages();
+        if (Settings.LearnFromEngagement)
+        {
+            await engagementReader.RefreshAsync(cancellationToken);
+        }
+
         return await stateStore.ReadAsync(cancellationToken);
     }
 
@@ -187,8 +194,10 @@ public sealed class Worker(
         try
         {
             post = await postGenerator.GenerateAsync(
+                draft.Date,
                 draft.MediaPath,
                 [.. state.RecentTopics(Settings.HistorySize), .. draft.RejectedTexts],
+                Settings.LearnFromEngagement ? state.PopularTopics(draft.Date) : [],
                 cancellationToken);
         }
         catch (DuplicateContentException) when (draft.MediaPath is not null)
@@ -311,9 +320,10 @@ public sealed class Worker(
             return;
         }
 
+        string postId;
         try
         {
-            await facebookPublisher.PublishAsync(draft.Text!, draft.MediaPath, cancellationToken);
+            postId = await facebookPublisher.PublishAsync(draft.Text!, draft.MediaPath, cancellationToken);
         }
         catch (PublishOutcomeUnknownException exception)
         {
@@ -331,9 +341,10 @@ public sealed class Worker(
         {
             state.Current!.Status = DraftStatus.Published;
             state.Current.LastError = null;
-            Remember(state);
+            Remember(state, postId);
             return true;
         }, CancellationToken.None);
+        await BackUpStateAsync(today);
 
         var media = MediaName(draft);
         logger.LogInformation("Published today's Facebook Page post ({Media}).", media);
@@ -429,14 +440,17 @@ public sealed class Worker(
         Exception? exception,
         CancellationToken cancellationToken)
     {
+        var date = default(DateOnly);
         await stateStore.UpdateAsync(state =>
         {
             state.Current!.Status = DraftStatus.Failed;
             state.Current.MayBePublished = true;
             state.Current.LastError = reason;
-            Remember(state);
+            Remember(state, null);
+            date = state.Current.Date;
             return true;
         }, cancellationToken);
+        await BackUpStateAsync(date);
 
         logger.LogError(
             exception,
@@ -449,12 +463,25 @@ public sealed class Worker(
             cancellationToken);
     }
 
-    private static void Remember(AgentState state)
+    /// <summary>Runs after every change to the post history. A failed backup must not stop the agent.</summary>
+    private async Task BackUpStateAsync(DateOnly date)
+    {
+        try
+        {
+            await stateStore.BackUpAsync(date, CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "The post history could not be backed up.");
+        }
+    }
+
+    private static void Remember(AgentState state, string? postId)
     {
         var draft = state.Current!;
         state.History.RemoveAll(post => post.Date == draft.Date);
         var mediaFile = Path.GetFileName(draft.MediaPath);
-        state.History.Add(new PublishedPost(draft.Date, draft.Text!, draft.Topic, mediaFile));
+        state.History.Add(new PublishedPost(draft.Date, draft.Text!, draft.Topic, mediaFile, postId));
         if (!draft.MediaIsGenerated)
         {
             state.LastMediaFile = mediaFile ?? state.LastMediaFile;

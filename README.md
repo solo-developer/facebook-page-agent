@@ -2,7 +2,8 @@
 
 Writes one post a day for your Facebook Page with AI, adds an image, and publishes it at the time you choose. It runs in the background on a Windows computer.
 
-- Posts are about the topics you choose, and each one is checked against your earlier posts to avoid repeats.
+- Posts are about the topics you choose, with a theme for each weekday, and each one is checked against your earlier posts to avoid repeats.
+- The agent sees which posts get the most reactions, comments, and shares, and favors similar topics.
 - Images are created by AI, or taken from your own photos and videos.
 - Posts can go out automatically or wait for your approval.
 - Email and Telegram messages can tell you about drafts, posts, and problems.
@@ -39,7 +40,7 @@ The agent needs your **Page ID** and a **Page access token**, which works like a
 1. [Create a Meta app](https://developers.facebook.com/apps/creation/). When asked for a use case, choose the one for managing a Page, such as **Manage everything on your Page**.
 2. In the app's dashboard, open **App settings > Basic**. You need the **App ID** and **App secret** shown there in a moment.
 3. Open the [Graph API Explorer](https://developers.facebook.com/tools/explorer) and select your app under **Meta App**.
-4. Add the permissions `pages_show_list`, `pages_read_engagement`, and `pages_manage_posts`. If you will post videos and `publish_video` is listed, add it too.
+4. Add the permissions `pages_show_list`, `pages_read_engagement`, `pages_read_user_content`, and `pages_manage_posts`. The agent uses `pages_read_user_content` only to count comments, so you can leave it out. If you will post videos and `publish_video` is listed, add it too.
 5. Generate a **User** access token, and select your Page when Facebook asks which Pages to allow. Copy the token.
 6. That token expires quickly, so exchange it for a lasting one. Run this and paste each value when asked:
 
@@ -108,14 +109,17 @@ All the other settings can stay as they are. They are explained under [Settings]
 
 ### 5. Choose what to post about
 
-Open these two files, and describe your Page in your own words:
+Open these files, and describe your Page in your own words:
 
 ```powershell
 notepad FbPageAgent\Prompts\topics.txt
+notepad FbPageAgent\Prompts\weekday-themes.txt
 notepad FbPageAgent\Prompts\write-post.txt
 ```
 
-`topics.txt` says what the posts are about. `write-post.txt` sets the tone, length, and language.
+- `topics.txt` says what the posts are about in general.
+- `weekday-themes.txt` gives each weekday a theme, one per line, such as `Monday: Programming tips`. Several lines for the same weekday take turns from week to week. A weekday without a line has no theme. Write the weekdays in English.
+- `write-post.txt` sets the tone, length, and language.
 
 ### 6. Try it without publishing
 
@@ -256,6 +260,8 @@ With a posting time of 09:00, the draft is written at 07:00:
 .\FbPageAgent.exe --history
 ```
 
+This lists each post with its topic, a link, and its reactions, comments, and shares. The numbers are updated once a day.
+
 ### Change settings or update
 
 **Settings and AI instructions:** edit `appsettings.json` or the files in `Prompts` in the install folder. Changes apply within about 30 seconds, without a restart, except `DataDirectory`. Make the same change in the project's `FbPageAgent` folder, because an update can replace the installed files.
@@ -296,7 +302,9 @@ Get-EventLog -LogName Application -Source FbPageAgent -Newest 10 | Format-List T
 | The installer says a key is missing from User Secrets | Save that key as in steps 2 and 3. If it is already saved, you are probably using a different administrator account; see [step 7](#7-install-it-as-a-windows-service). |
 | "The post may or may not be on the Page" | The connection failed before Facebook answered. Check the Page. If the post is missing, run `--review` to send it again. |
 | The agent gave up for today | Fix the cause shown in the log, then run `--review` to try again. |
-| Drafts are too similar to earlier posts | Add more topics to `topics.txt`. |
+| Drafts are too similar to earlier posts | Add more topics to `topics.txt` and `weekday-themes.txt`. |
+| `--history` says that not all reactions and comments could be read | The Page token probably lacks `pages_read_engagement` or `pages_read_user_content`. Repeat [step 2](#2-connect-your-facebook-page) with both, then [update the service](#change-settings-or-update). |
+| "agent-state.json is damaged" | [Restore a backup](#backups). |
 | The post has no image | Creating the image failed four times, so the post went out as text only. The log shows why. |
 | You get no messages at all | The computer may be off or the service stopped, because then nothing can be sent. Check with `Get-Service FbPageAgent`. |
 
@@ -313,6 +321,8 @@ These are in the `Agent` section of `appsettings.json`. The settings from [step 
 | `RetryDelayMinutes` | `5` | Delay before the first retry. It doubles after each further failure, up to 60 minutes. |
 | `AlertWhenPublished` | `true` | Send a Telegram message for each published post. Problems are always sent. This does not affect email. |
 | `HistorySize` | `365` | Number of recent posts that a new draft must differ from. `0` turns this off. |
+| `LearnFromEngagement` | `true` | Read the reactions, comments, and shares of your posts, and favor topics that did well. |
+| `ImageRetentionDays` | `30` | Days to keep generated images. `0` keeps them forever. |
 | `MediaDirectory` | `Media` | Folder with your own photos and videos. |
 | `MediaProbability` | `0.5` | How often a post uses a file from that folder, from `0` (never) to `1` (always). |
 | `SendImagesToAi` | `true` | Send the selected photo to the AI provider, so that the text matches it. |
@@ -334,6 +344,7 @@ These are plain text files in the `Prompts` folder:
 | File | Purpose |
 | --- | --- |
 | `topics.txt` | What the page posts about |
+| `weekday-themes.txt` | A theme for each weekday |
 | `write-post.txt` | Tone, length, language, and rules for the post text |
 | `match-media.txt` | How the text should relate to a file from the `Media` folder |
 | `create-image.txt` | Tells the text AI how to describe the image that will be generated |
@@ -341,11 +352,34 @@ These are plain text files in the `Prompts` folder:
 
 ### How repeats are avoided
 
-The agent records every post it publishes, and a second AI request compares each new draft with that record. A draft that repeats an earlier post is rewritten, up to three times. If all three are repeats, the agent tries again without the selected photo or video, or later if there was none.
+The agent records every post it publishes, and a second AI request compares each new draft with that record. A draft that repeats an earlier post is rewritten, up to three times. The third try ignores the weekday theme. If all three are repeats, the agent tries again without the selected photo or video, or later if there was none.
 
 - Only posts published by the agent are recorded, not posts you add to the Page yourself.
 - A draft that you edit during review is not checked again.
-- The record is in `data\agent-state.json`. Back it up, and keep it if you move the agent to another computer.
+- The record is in `data\agent-state.json`. Keep the `data` folder if you move the agent to another computer.
+
+### Learning from reactions
+
+Once a day, before writing the draft, the agent reads the totals for its posts from the last 30 days. It then tells the AI which topics did better than average, so that it picks something similar but new.
+
+- This starts when 10 posts have been measured, not counting the last two days. Posts published before this feature was added cannot be measured.
+- Comments and shares count twice as much as reactions.
+- With few followers, the numbers depend mostly on chance, so don't expect much from it at first.
+- Posts about your own photos and videos are not affected by this or by the weekday themes.
+- Only totals are read, not who reacted or what they wrote.
+
+### Backups
+
+After each post, the agent copies its record to `data\backups` and keeps the last 30 copies. They are on the same disk, so copy that folder somewhere else now and then.
+
+To restore the newest copy, run this in PowerShell as administrator, from the install folder:
+
+```powershell
+Stop-Service FbPageAgent
+$backup = Get-ChildItem data\backups\agent-state-*.json | Sort-Object Name | Select-Object -Last 1
+Copy-Item $backup.FullName data\agent-state.json
+Start-Service FbPageAgent
+```
 
 ## Good to know
 
@@ -353,4 +387,4 @@ The agent records every post it publishes, and a second AI request compares each
 - The AI also decides whether two posts are too similar, so it can miss a repeat.
 - The agent publishes at most one post a day. Failed attempts are retried until midnight at the latest.
 - If it is unclear whether a post was published, the agent does not retry, to avoid posting twice.
-- Generated images are kept in `data\images`. You can delete those of posts that are already published.
+- Generated images are kept in `data\images` and deleted after 30 days.

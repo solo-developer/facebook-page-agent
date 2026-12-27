@@ -18,7 +18,9 @@ builder.Services.AddTransient<PostGenerator>();
 builder.Services.AddTransient<ImageGenerator>();
 builder.Services.AddHttpClient<FacebookPublisher>(client =>
     client.Timeout = TimeSpan.FromMinutes(30));
-// The request URL contains the bot token, so the HTTP client must not log it.
+// These request URLs contain a token, so the HTTP client must not log them.
+builder.Services.AddHttpClient<EngagementReader>(client =>
+    client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
 builder.Services.AddHttpClient<TelegramNotifier>(client =>
     client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
 builder.Services.AddSingleton<EmailNotifier>();
@@ -39,9 +41,12 @@ if (args.Contains("--dry-run", StringComparer.OrdinalIgnoreCase))
     var state = await host.Services.GetRequiredService<PostStateStore>().ReadAsync(CancellationToken.None);
     var mediaPath = host.Services.GetRequiredService<MediaLibrary>().PickNext(state.LastMediaFile);
     var settings = host.Services.GetRequiredService<IOptions<AgentOptions>>().Value;
+    var today = DateOnly.FromDateTime(host.Services.GetRequiredService<PostSchedule>().LocalNow);
     var draft = await host.Services.GetRequiredService<PostGenerator>().GenerateAsync(
+        today,
         mediaPath,
         [.. state.RecentTopics(settings.HistorySize)],
+        settings.LearnFromEngagement ? state.PopularTopics(today) : [],
         CancellationToken.None);
     Console.WriteLine($"Media: {mediaPath ?? "none selected"}");
     Console.WriteLine($"Topic: {draft.Topic}{Environment.NewLine}");
@@ -122,6 +127,19 @@ if (args.Contains("--history", StringComparer.OrdinalIgnoreCase))
     {
         var media = post.MediaFile is null ? "" : $" [{post.MediaFile}]";
         Console.WriteLine($"{post.Date:yyyy-MM-dd}  {post.Topic ?? post.Text.ReplaceLineEndings(" ")}{media}");
+        if (post.PostId is not null)
+        {
+            var numbers = post.Engagement is { } engagement
+                ? $"{engagement.Reactions} reactions, {engagement.Comments?.ToString() ?? "unknown"} comments, " +
+                  $"{engagement.Shares} shares"
+                : "not measured yet";
+            Console.WriteLine($"            https://www.facebook.com/{post.PostId}  ({numbers})");
+        }
+    }
+
+    if (state.EngagementProblem is not null)
+    {
+        Console.WriteLine($"Not all reactions and comments could be read: {state.EngagementProblem}");
     }
 
     Console.WriteLine($"{state.History.Count} post(s) on record.");

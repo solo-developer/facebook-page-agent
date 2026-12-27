@@ -21,18 +21,32 @@ public sealed class PostGenerator(
 
     private AgentOptions Settings => options.CurrentValue;
 
+    /// <param name="date">Day of the post, which decides the weekday theme.</param>
     /// <param name="mediaPath">Image or video that will be attached, or null for a text-only post.</param>
     /// <param name="postsToAvoid">Topics or texts of earlier posts that must not be repeated.</param>
+    /// <param name="popularPosts">Earlier posts that followers responded to most.</param>
     /// <exception cref="DuplicateContentException">No draft was different enough.</exception>
     public async Task<GeneratedPost> GenerateAsync(
+        DateOnly date,
         string? mediaPath,
         IReadOnlyCollection<string> postsToAvoid,
+        IReadOnlyCollection<string> popularPosts,
         CancellationToken cancellationToken)
     {
         var avoided = postsToAvoid.Select(Shorten).ToList();
+        var popular = popularPosts.Select(Shorten).ToList();
+
+        // A post about a photo or video already has its subject.
+        var theme = mediaPath is null ? await prompts.ReadThemeAsync(date, cancellationToken) : null;
         for (var attempt = 1; attempt <= MaxDrafts; attempt++)
         {
-            var text = await WriteAsync(mediaPath, avoided, cancellationToken);
+            // If the theme only leads to repeats, the last draft may be about anything.
+            var text = await WriteAsync(
+                mediaPath,
+                attempt < MaxDrafts ? theme : null,
+                avoided,
+                popular,
+                cancellationToken);
             var (topic, similarTo) = await CheckAsync(text, avoided, cancellationToken);
             if (similarTo is null)
             {
@@ -48,16 +62,18 @@ public sealed class PostGenerator(
 
         throw new DuplicateContentException(
             $"All {MaxDrafts} drafts were too similar to earlier posts. " +
-            $"Consider adding more topics to {PromptLibrary.Topics}.");
+            $"Consider adding more topics to {PromptLibrary.Topics} and {PromptLibrary.WeekdayThemes}.");
     }
 
     private async Task<string> WriteAsync(
         string? mediaPath,
+        string? theme,
         IReadOnlyCollection<string> avoided,
+        IReadOnlyCollection<string> popular,
         CancellationToken cancellationToken) =>
         PlainText.FromMarkdown(await aiClient.CompleteAsync(
             await prompts.ReadAsync(PromptLibrary.WritePost, cancellationToken),
-            await BuildUserContentAsync(mediaPath, avoided, cancellationToken),
+            await BuildUserContentAsync(mediaPath, theme, avoided, popular, cancellationToken),
             cancellationToken));
 
     /// <summary>Names the draft's topic and finds the earlier post it repeats, if there is one.</summary>
@@ -120,12 +136,30 @@ public sealed class PostGenerator(
 
     private async Task<object> BuildUserContentAsync(
         string? mediaPath,
+        string? theme,
         IReadOnlyCollection<string> avoided,
+        IReadOnlyCollection<string> popular,
         CancellationToken cancellationToken)
     {
         var prompt = new StringBuilder(
             "Create a fresh post based on this page guidance: " +
             await prompts.ReadAsync(PromptLibrary.Topics, cancellationToken));
+
+        if (theme is not null)
+        {
+            prompt.Append($"\n\nToday's theme, which the post must fit: {theme}");
+        }
+
+        if (mediaPath is null && popular.Count > 0)
+        {
+            prompt.Append(
+                "\n\nFollowers responded best to the earlier posts below. Prefer a new subject that would " +
+                "interest the same people, but do not repeat these posts:");
+            foreach (var post in popular)
+            {
+                prompt.Append("\n- ").Append(post);
+            }
+        }
 
         if (avoided.Count > 0)
         {

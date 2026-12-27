@@ -1,0 +1,11 @@
+# One theme per line, as "Weekday: theme". Lines that start with # are ignored.
+# Give a weekday several lines to alternate between them from week to week.
+# Remove a weekday to let the AI choose freely from topics.txt on that day.
+Monday: Programming tips, clean code, and common coding mistakes
+Tuesday: Cybersecurity awareness for everyday users
+Tuesday: Security practices for software developers
+Wednesday: Practical uses, limits, and risks of AI tools
+Thursday: Developer tools, version control, debugging, and testing
+Friday: Getting more out of phones, browsers, and everyday apps
+Saturday: How a familiar technology works, explained simply
+Sunday: Databases, APIs, and how the web works
