@@ -11,7 +11,8 @@ public sealed class Worker(
     ImageGenerator imageGenerator,
     FacebookPublisher facebookPublisher,
     PostStateStore stateStore,
-    TelegramNotifier notifier) : BackgroundService
+    TelegramNotifier notifier,
+    EmailNotifier emailNotifier) : BackgroundService
 {
     private const int MaxImageAttempts = 4;
     private const int AttemptsBeforeAlert = 3;
@@ -25,12 +26,13 @@ public sealed class Worker(
 
         logger.LogInformation(
             "Facebook Page agent is running. Drafts at {DraftTime}, posts at {PostTime} ({TimeZone}). " +
-            "Approval required: {RequireApproval}. Telegram alerts: {Alerts}.",
+            "Approval required: {RequireApproval}. Telegram alerts: {Alerts}. Email: {Email}.",
             schedule.DraftTime,
             schedule.PostTime,
             schedule.TimeZone.Id,
             Settings.RequireApproval,
-            notifier.IsConfigured ? "on" : "off");
+            notifier.IsConfigured ? "on" : "off",
+            emailNotifier.IsEnabled ? "on" : "off");
 
         string? lastProblem = null;
         while (!stoppingToken.IsCancellationRequested)
@@ -48,7 +50,7 @@ public sealed class Worker(
                 if (exception.Message != lastProblem)
                 {
                     lastProblem = exception.Message;
-                    await notifier.AlertAsync(
+                    await ReportProblemAsync(
                         $"The agent is stuck and keeps retrying: {exception.Message}",
                         stoppingToken);
                 }
@@ -169,7 +171,7 @@ public sealed class Worker(
                 "The post for {Date} was never published (status: {Status}) and has been dropped.",
                 dropped.Date,
                 dropped.Status);
-            await notifier.AlertAsync(
+            await ReportProblemAsync(
                 $"The post for {dropped.Date:yyyy-MM-dd} was never published (status: {dropped.Status}) " +
                 $"and has been dropped.{(dropped.LastError is null ? "" : $"\n\nLast error: {dropped.LastError}")}",
                 cancellationToken);
@@ -222,7 +224,7 @@ public sealed class Worker(
 
         if (!needsImage)
         {
-            LogReady(draft);
+            await AnnounceDraftAsync(cancellationToken);
         }
     }
 
@@ -247,7 +249,7 @@ public sealed class Worker(
 
             // The text is good, so a missing image is no reason to lose the day's post.
             logger.LogWarning(exception, "The image could not be created. Continuing with a text-only post.");
-            await notifier.AlertAsync(
+            await ReportProblemAsync(
                 $"The image could not be created, so today's post will be text only.\n\nError: {exception.Message}",
                 cancellationToken);
         }
@@ -261,26 +263,32 @@ public sealed class Worker(
             current.NextAttemptUtc = null;
             current.LastError = imagePath is null ? current.LastError : null;
         }, cancellationToken);
-        LogReady(draft);
+        await AnnounceDraftAsync(cancellationToken);
     }
 
-    private void LogReady(PostDraft draft)
+    /// <summary>Reports a draft that is finished, including its image.</summary>
+    private async Task AnnounceDraftAsync(CancellationToken cancellationToken)
     {
-        if (Settings.RequireApproval)
-        {
-            logger.LogInformation(
-                "The draft for {Date} is waiting for approval. Run FbPageAgent.exe --review.",
-                draft.Date);
-        }
-        else
-        {
-            logger.LogInformation(
-                "The draft for {Date} is ready. It is published at {PostTime} unless you change it with " +
-                "FbPageAgent.exe --review.",
-                draft.Date,
-                schedule.PostTime);
-        }
+        var draft = (await stateStore.ReadAsync(cancellationToken)).Current!;
+        var next = Settings.RequireApproval
+            ? "It is waiting for approval. Run FbPageAgent.exe --review."
+            : TimeOnly.FromDateTime(schedule.LocalNow) < schedule.PostTime
+                ? $"It is published at {schedule.PostTime:HH\\:mm} unless you change it with FbPageAgent.exe --review."
+                : "It is published right away.";
+        logger.LogInformation("The draft for {Date} is ready. {Next}", draft.Date, next);
+        await emailNotifier.NotifyAsync(
+            $"Facebook draft ready for {draft.Date:yyyy-MM-dd}",
+            $"The draft is ready. {next}\n\n{Describe(draft)}",
+            draft.MediaPath,
+            cancellationToken);
     }
+
+    private static string Describe(PostDraft draft) =>
+        (draft.Topic is null ? "" : $"Topic: {draft.Topic}\n") +
+        $"Media: {MediaName(draft)}\n\n{draft.Text}";
+
+    private static string MediaName(PostDraft draft) =>
+        draft.MediaPath is null ? "text only" : Path.GetFileName(draft.MediaPath);
 
     private async Task PublishAsync(DateOnly today, CancellationToken cancellationToken)
     {
@@ -327,7 +335,7 @@ public sealed class Worker(
             return true;
         }, CancellationToken.None);
 
-        var media = draft.MediaPath is null ? "text only" : Path.GetFileName(draft.MediaPath);
+        var media = MediaName(draft);
         logger.LogInformation("Published today's Facebook Page post ({Media}).", media);
         if (Settings.AlertWhenPublished)
         {
@@ -335,6 +343,12 @@ public sealed class Worker(
                 $"Published today's Facebook post ({media}):\n\n{draft.Text}",
                 cancellationToken);
         }
+
+        await emailNotifier.NotifyAsync(
+            $"Facebook post published for {draft.Date:yyyy-MM-dd}",
+            $"The post is now on the Page.\n\n{Describe(draft)}",
+            draft.MediaPath,
+            cancellationToken);
     }
 
     private async Task RecordFailureAsync(
@@ -371,7 +385,7 @@ public sealed class Worker(
                 "cause, run FbPageAgent.exe --review to try again.",
                 step,
                 attempts);
-            await notifier.AlertAsync(
+            await ReportProblemAsync(
                 $"{step} failed {attempts} times, so there is no post today. After fixing the cause, run " +
                 $"FbPageAgent.exe --review to try again.\n\nError: {exception.Message}",
                 cancellationToken);
@@ -389,7 +403,7 @@ public sealed class Worker(
             // Retries go on for hours, so report a lasting problem early. Images have their own alert.
             if (attempts == AttemptsBeforeAlert && retryStatus != DraftStatus.Illustrating)
             {
-                await notifier.AlertAsync(
+                await ReportProblemAsync(
                     $"{step} has failed {attempts} times. The agent keeps trying; the next attempt is in " +
                     $"{delay.TotalMinutes:0} minutes.\n\nError: {exception.Message}",
                     cancellationToken);
@@ -429,7 +443,7 @@ public sealed class Worker(
             "The post may or may not be on the Page: {Reason} It will not be retried automatically, " +
             "to avoid a duplicate. Check the Page, then run FbPageAgent.exe --review if it is missing.",
             reason);
-        await notifier.AlertAsync(
+        await ReportProblemAsync(
             "Today's post may or may not be on the Page, so it will not be retried automatically. Check the " +
             $"Page, then run FbPageAgent.exe --review if it is missing.\n\nReason: {reason}",
             cancellationToken);
@@ -445,6 +459,17 @@ public sealed class Worker(
         {
             state.LastMediaFile = mediaFile ?? state.LastMediaFile;
         }
+    }
+
+    /// <summary>Tells the owner about a problem through every channel that is turned on.</summary>
+    private async Task ReportProblemAsync(string text, CancellationToken cancellationToken)
+    {
+        await notifier.AlertAsync(text, cancellationToken);
+        await emailNotifier.NotifyAsync(
+            $"Facebook Page agent problem on {schedule.LocalNow:yyyy-MM-dd}",
+            text,
+            null,
+            cancellationToken);
     }
 
     private Task UpdateDraftAsync(Action<PostDraft> change, CancellationToken cancellationToken) =>

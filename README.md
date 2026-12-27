@@ -21,11 +21,46 @@ A .NET 10 worker that writes one practical technology post each day and publishe
    The post is written to match the selected file. Images are sent to the AI provider so it can see them. Videos are not, so describe each one in a text file named after it, for example `demo.mp4.txt`. Descriptions also work for images.
 
 6. Set `Agent:CloudflareAccountId` for image generation, or set `Agent:GenerateImages` to `false` to turn it off.
-7. Optionally set up [Telegram alerts](#telegram-alerts).
+7. Optionally set up [email](#email) and [Telegram alerts](#telegram-alerts).
+
+### Email
+
+The agent can email every finished draft and every published post, with the image attached. It also emails you when something goes wrong, for example when a key stops working. Set it up in the `Email` section of `FbPageAgent\appsettings.json`:
+
+```json
+"Email": {
+  "Enabled": true,
+  "SmtpHost": "smtp.gmail.com",
+  "SmtpPort": 587,
+  "UserName": "sender@example.com",
+  "From": "",
+  "FromName": "Facebook Page Agent",
+  "To": [ "first@example.com", "second@example.com" ]
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `Enabled` | `true` sends emails, `false` sends none. |
+| `SmtpHost`, `SmtpPort` | The mail server. Use port 587 (STARTTLS) or 465 (TLS). |
+| `UserName` | The account that signs in to the mail server. Leave it empty if the server needs no sign-in. |
+| `From`, `FromName` | The sender that receivers see. An empty `From` means `UserName`. |
+| `To` | One or more receivers. They can see each other's addresses. |
+
+The password is a secret, so save it in User Secrets instead of `appsettings.json`, and then send a test:
+
+```powershell
+dotnet user-secrets set "Email:Password" (Read-Host "Email password") --project FbPageAgent | Out-Null
+dotnet run --project FbPageAgent -- --test-email
+```
+
+Gmail does not accept your normal password here. Turn on 2-Step Verification and create an [app password](https://myaccount.google.com/apppasswords).
+
+If the service is already installed, [update it](#install-the-windows-service) so that it gets the password. An email that cannot be sent is logged and not retried. It never stops a post from being published. The agent cannot send anything while the computer is off or the service is stopped, so a day without any email can also mean a problem.
 
 ### Telegram alerts
 
-The agent can message you when a post is published and when something goes wrong, for example when a key stops working. To set it up:
+The bot token and chat ID are kept in User Secrets, not in `appsettings.json`. The agent can message you when a post is published and when something goes wrong, for example when a key stops working. To set it up:
 
 1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot`, and follow the steps to get a bot token.
 2. Open your new bot and send it any message. A bot cannot write to you first.
@@ -83,7 +118,7 @@ Edit and save a file, and the change applies to the next draft. There is no need
 | `DraftLeadMinutes` | `120` | How long before `DailyPostTime` the draft is written, so there is time for retries and review. Never earlier than midnight. |
 | `MaxAttempts` | `10` | Attempts allowed for writing the draft, and again for publishing it. With the default delays, they are spread over about six hours. Images get at most 4. |
 | `RetryDelayMinutes` | `5` | Delay before the first retry. It doubles after each further failure, up to 60 minutes. |
-| `AlertWhenPublished` | `true` | Send a Telegram message for each published post. Problems are always reported. |
+| `AlertWhenPublished` | `true` | Send a Telegram message for each published post. Problems are always sent. This does not affect email. |
 | `HistorySize` | `365` | Number of recent posts that a new draft must differ from. `0` turns this off. |
 | `SendImagesToAi` | `true` | Send the selected image to the AI provider. |
 | `GenerateImages` | `true` | Create an AI image for each post that has no file from the `Media` folder. |

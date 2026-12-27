@@ -42,6 +42,10 @@ try {
     if ($telegram.Count -eq 1) { throw 'Set both Telegram:BotToken and Telegram:ChatId in User Secrets, or neither.' }
     $environment = @($environment) + $telegram
 
+    # Only needed when email is turned on in appsettings.json.
+    $emailPassword = $secrets.'Email:Password'
+    if ($emailPassword) { $environment += "Email__Password=$($emailPassword.Trim())" }
+
     if (Get-Service $name -ErrorAction SilentlyContinue) {
         Stop-Service $name
         Invoke-Native 'sc.exe' @('config', $name, 'binPath=', $exe, 'start=', 'delayed-auto', 'obj=', $account)
@@ -57,6 +61,7 @@ try {
     Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$name" -Name Environment -Type MultiString -Value $environment
     Write-Step 'Saved the keys for the service.'
     Write-Step "Telegram alerts: $(if ($telegram) { 'on' } else { 'off' })"
+    Write-Step "Email password: $(if ($emailPassword) { 'saved' } else { 'not set' })"
 
     # The service runs under its own limited account, which may only write to the data folder.
     $data = Join-Path $InstallDir 'data'

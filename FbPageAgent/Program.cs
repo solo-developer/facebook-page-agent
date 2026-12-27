@@ -10,6 +10,8 @@ var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
 });
 builder.Services.Configure<AgentOptions>(
     builder.Configuration.GetSection(AgentOptions.SectionName));
+builder.Services.Configure<EmailOptions>(
+    builder.Configuration.GetSection(EmailOptions.SectionName));
 builder.Services.AddHttpClient<AiClient>(client =>
     client.Timeout = TimeSpan.FromMinutes(5));
 builder.Services.AddTransient<PostGenerator>();
@@ -19,6 +21,7 @@ builder.Services.AddHttpClient<FacebookPublisher>(client =>
 // The request URL contains the bot token, so the HTTP client must not log it.
 builder.Services.AddHttpClient<TelegramNotifier>(client =>
     client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
+builder.Services.AddSingleton<EmailNotifier>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<PostSchedule>();
@@ -73,6 +76,31 @@ if (args.Contains("--test-alert", StringComparer.OrdinalIgnoreCase))
     catch (Exception exception)
     {
         Console.WriteLine($"The test alert could not be sent: {exception.Message}");
+        Environment.ExitCode = 1;
+    }
+
+    return;
+}
+
+if (args.Contains("--test-email", StringComparer.OrdinalIgnoreCase))
+{
+    try
+    {
+        var email = host.Services.GetRequiredService<EmailNotifier>();
+        await email.SendAsync(
+            "Test email from the Facebook Page agent",
+            "The email settings are working.",
+            null,
+            CancellationToken.None);
+        Console.WriteLine("The test email was sent. Check the inbox of each receiver.");
+        if (!email.IsEnabled)
+        {
+            Console.WriteLine("Email is still turned off. Set Email:Enabled to true to get drafts, posts, and problems.");
+        }
+    }
+    catch (Exception exception)
+    {
+        Console.WriteLine($"The test email could not be sent: {exception.Message}");
         Environment.ExitCode = 1;
     }
 
